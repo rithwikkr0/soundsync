@@ -56,7 +56,7 @@ data class GroupState(
     val catalog: List<Song> = emptyList(),
     val catalogLoaded: Boolean = false,
     val localTracks: Map<String, LocalTrack> = emptyMap(),
-    val strictWait: Boolean = false,
+    val transferEvents: List<TransferEvent> = emptyList(),
     val waiting: Boolean = false,
     val resume: Boolean = false,
     val calibrating: Boolean = false,
@@ -101,7 +101,9 @@ internal class GroupSession(
     private var catalogFrames = kotlinx.coroutines.channels.Channel<Frame>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var catalogJob: Job? = null
     private var urgent: String? = null
-    private val strictSongs = mutableSetOf<String>()
+    private val diskState = MutableStateFlow(0L)
+    val diskChanges = diskState.asStateFlow()
+    val previousPlayed get() = transfers.previousPlaying
     private var queue = emptyList<Song>()
     private var queueShuffle = false
     private var queueRepeat = RepeatMode.OFF
@@ -121,7 +123,7 @@ internal class GroupSession(
     private val transferStore = TransferStore(context)
     private val transfers = GroupTransfer(scope, transferStore, { host }, {
         invite?.let { destination -> client?.let { destination to it } }
-    }, ::updateTransfers, onGuestQueue, message)
+    }, ::updateTransfers, onGuestQueue, message, ::fileEvent)
 
     fun updateQueue(queue: List<Song>, id: String?, shuffled: Boolean, mode: RepeatMode) {
         if (host == null) return
@@ -153,20 +155,13 @@ internal class GroupSession(
         link.send(Frame(type, body.put("request", true).put("command", ++requestSequence)))
     }
 
-    fun startWithoutWaiting() {
-        if (pending?.song?.id !in strictSongs) publishPending()
-    }
-
     private fun hostSongRequest(body: JSONObject): Boolean {
         val song = catalog.get(body.optString("id")) ?: return false
         val action = SongAction.entries.find { it.name == body.optString("action") } ?: return false
-        val wasStrict = song.id in strictSongs
         val oldUrgent = urgent
-        strictSongs.add(song.id)
         urgent = if (action == SongAction.PLAY) null else song.id
         if (songCommand(song, action)) return true
         urgent = oldUrgent
-        if (!wasStrict) strictSongs.remove(song.id)
         return false
     }
 
@@ -177,17 +172,17 @@ internal class GroupSession(
         if (song.id != CALIBRATION_ID) transfers.update(queue, song.id, queueShuffle, queueRepeat, urgent)
         if (pending !== request) return
         if (playing && song.id != CALIBRATION_ID && transfers.hasPending(song.id)) {
-            state.value = state.value.copy(waiting = true, strictWait = song.id in strictSongs)
+            state.value = state.value.copy(waiting = true)
         } else publishPending()
     }
 
-    fun publishPending() {
+    private fun publishPending() {
         val request = pending ?: return
         pending = null
         val value = hostEngine.schedule(request.song.id, request.position, request.playing, now(), request.scheduledAt)
         timeline = value
-        state.value = state.value.copy(waiting = false, strictWait = false, calibrating = value.id == CALIBRATION_ID && value.playing)
-        apply(value, request.song, 0)
+        state.value = state.value.copy(waiting = false, calibrating = value.id == CALIBRATION_ID && value.playing)
+        apply(value, transfers.hostSong(request.song), 0)
         host?.links?.forEach { it.send(value.frame(request.type)) }
     }
 
@@ -248,7 +243,10 @@ internal class GroupSession(
     }
 
     fun trackPlaying(id: String) {
-        if (state.value.role == Role.GUEST && id != CALIBRATION_ID) transfers.guestPlaying(id)
+        if (id != CALIBRATION_ID) {
+            if (urgent == id) urgent = null
+            transfers.playing(id)
+        }
     }
 
     private fun Timeline.frame(type: MessageType) = Frame(type, JSONObject().put("seq", sequence)
@@ -268,11 +266,19 @@ internal class GroupSession(
         apply(value, song, clock.offset)
     }
 
-    fun cacheBytes() = transferStore.size()
+    fun cacheUsage() = transferStore.usage()
+
+    private fun fileEvent(event: TransferEvent) {
+        if (event.kind != TransferEventKind.PREFETCH) diskState.value++
+        state.value = state.value.copy(transferEvents = (state.value.transferEvents + event).takeLast(120))
+    }
 
     suspend fun clearCache(): Boolean {
         if (state.value.role != Role.SOLO) return false
-        withContext(Dispatchers.IO) { transferStore.prune(emptySet()) }
+        withContext(Dispatchers.IO) {
+            transferStore.prune(emptySet())
+            transferStore.pruneSources(emptySet())
+        }
         return true
     }
 
@@ -664,7 +670,6 @@ internal class GroupSession(
         catalogFrames.close()
         catalog.clear()
         urgent = null
-        strictSongs.clear()
         commandWindows.clear()
         requestSequence = 0
         appliedSequence = 0
@@ -676,6 +681,7 @@ internal class GroupSession(
         retryJob = null
         val departing = client
         val guestRole = state.value.role == Role.GUEST
+        val hadSession = state.value.role != Role.SOLO
         client = null
         departing?.send(Frame(MessageType.BYE))
         host?.close()
@@ -684,7 +690,7 @@ internal class GroupSession(
         addresses = emptyList()
         advertised = null
         devices.clear()
-        state.value = GroupState(error = error, timingMs = timing)
+        state.value = GroupState(error = error, timingMs = timing, transferEvents = state.value.transferEvents)
         pending = null
         timeline = null
         guestApplied = null
@@ -693,7 +699,7 @@ internal class GroupSession(
         outstanding.clear()
         queue = emptyList()
         if (guestRole) silence()
-        transfers.stop(guestRole)
+        if (hadSession) transfers.stop()
         onRole(Role.SOLO)
         error?.let(message)
     }

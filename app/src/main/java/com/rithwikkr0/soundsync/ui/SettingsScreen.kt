@@ -31,7 +31,7 @@ internal fun SettingsScreen(
     askNotifications: () -> Unit,
 ) {
     val context = LocalContext.current
-    val size by vm.cache.collectAsStateWithLifecycle()
+    val cache by vm.cache.collectAsStateWithLifecycle()
     var nickname by rememberSaveable(prefs.nickname) { mutableStateOf(prefs.nickname) }
     var capacity by remember { mutableStateOf(false) }
     var clear by rememberSaveable { mutableStateOf(false) }
@@ -73,8 +73,11 @@ internal fun SettingsScreen(
         Card {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.cache_heading), style = MaterialTheme.typography.titleMedium)
-                Text(stringResource(R.string.cache_amount, Formatter.formatFileSize(context, size)))
-                OutlinedButton({ clear = true }, enabled = role == Role.SOLO && size > 0) {
+                Text(stringResource(R.string.cache_amount, Formatter.formatFileSize(context, cache.bytes)))
+                Text(androidx.compose.ui.res.pluralStringResource(R.plurals.cache_files, cache.files, cache.files))
+                if (cache.stagedFiles > 0) Text(stringResource(R.string.staged_amount,
+                    Formatter.formatFileSize(context, cache.stagedBytes), cache.stagedFiles))
+                OutlinedButton({ clear = true }, enabled = role == Role.SOLO && (cache.files + cache.stagedFiles > 0)) {
                     Text(stringResource(R.string.clear_cache))
                 }
                 if (role != Role.SOLO) Text(stringResource(R.string.cache_in_use))

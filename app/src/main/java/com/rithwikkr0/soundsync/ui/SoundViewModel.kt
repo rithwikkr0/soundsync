@@ -16,6 +16,7 @@ import com.rithwikkr0.soundsync.data.SettingsStore
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.playback.PlaybackService
 import com.rithwikkr0.soundsync.playback.PlaybackState
+import com.rithwikkr0.soundsync.session.CacheUsage
 import com.rithwikkr0.soundsync.session.GroupState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,8 +48,8 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, PlaybackState())
     val group = service.flatMapLatest { it?.groupState ?: flowOf(GroupState()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, GroupState())
-    val cache = service.flatMapLatest { it?.cacheState ?: flowOf(0L) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
+    val cache = service.flatMapLatest { it?.cacheState ?: flowOf(CacheUsage()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, CacheUsage())
     private val together = MutableStateFlow(false)
     val showTogether = together.asStateFlow()
     private val invite = MutableStateFlow<String?>(null)

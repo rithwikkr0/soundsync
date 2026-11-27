@@ -88,6 +88,17 @@ fun DiagnosticsScreen(group: GroupState, back: () -> Unit) {
         Text(reading.drift?.let { stringResource(R.string.drift_value, it) }
             ?: stringResource(R.string.drift_pending), style = MaterialTheme.typography.titleMedium)
         Text(stringResource(if (reading.buffering) R.string.buffering else R.string.buffer_ready))
+        if (group.transferEvents.isNotEmpty()) {
+            Text(stringResource(R.string.transfer_events), style = MaterialTheme.typography.titleMedium)
+            group.transferEvents.takeLast(18).asReversed().forEach { event ->
+                val size = android.text.format.Formatter.formatFileSize(androidx.compose.ui.platform.LocalContext.current, event.bytes)
+                Text(stringResource(when (event.kind) {
+                    com.rithwikkr0.soundsync.session.TransferEventKind.PREFETCH -> R.string.prefetch_started
+                    com.rithwikkr0.soundsync.session.TransferEventKind.READY -> R.string.transfer_verified
+                    com.rithwikkr0.soundsync.session.TransferEventKind.DELETE -> R.string.transfer_deleted
+                }, event.title, size), style = MaterialTheme.typography.bodySmall)
+            }
+        }
         group.devices.forEach { device ->
             if (device.rttMs != null && device.offsetMs != null) {
                 ListItem(headlineContent = { Text(device.name) }, supportingContent = {

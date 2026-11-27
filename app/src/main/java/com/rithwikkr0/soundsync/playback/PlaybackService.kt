@@ -42,6 +42,7 @@ import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.SettingsStore
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.session.CorrectionRecord
+import com.rithwikkr0.soundsync.session.CacheUsage
 import com.rithwikkr0.soundsync.session.GroupSession
 import com.rithwikkr0.soundsync.session.GroupTransfer
 import com.rithwikkr0.soundsync.session.Invite
@@ -99,9 +100,8 @@ class PlaybackService : MediaSessionService() {
     private val network by lazy { getSystemService(ConnectivityManager::class.java) }
     private val resources by lazy { SessionResources(this) }
     private val journal by lazy { PlaybackJournal(this) }
-    private val cache = MutableStateFlow(0L)
+    private val cache = MutableStateFlow(CacheUsage())
     val cacheState = cache.asStateFlow()
-    private var cacheAt = 0L
     private var journalAt = 0L
     private var foreground = false
     private var resumingAfterFocus = false
@@ -215,6 +215,7 @@ class PlaybackService : MediaSessionService() {
                 refreshCache()
             }
         } else scope.launch { refreshCache() }
+        scope.launch { group.diskChanges.collect { refreshCache() } }
         scope.launch { settings.settings.collect {
             group.configure(it.autoDelete, it.maxGuests)
             group.allowGuestControls(it.guestPlayback, it.guestQueue)
@@ -231,10 +232,6 @@ class PlaybackService : MediaSessionService() {
                     if (now - journalAt >= 5_000 * MILLIS && role != Role.GUEST) {
                         journalAt = now
                         saveQueue()
-                    }
-                    if (now - cacheAt >= 5_000 * MILLIS) {
-                        cacheAt = now
-                        refreshCache()
                     }
                     publish()
                 }
@@ -314,7 +311,7 @@ class PlaybackService : MediaSessionService() {
         journal.save(PlaybackJournal.QueueRecovery(queue, index, position, repeat))
     }
 
-    suspend fun refreshCache() { cache.value = withContext(Dispatchers.IO) { group.cacheBytes() } }
+    suspend fun refreshCache() { cache.value = withContext(Dispatchers.IO) { group.cacheUsage() } }
 
     fun clearCache() {
         scope.launch {
@@ -651,8 +648,13 @@ class PlaybackService : MediaSessionService() {
     fun previous() {
         if (role == Role.GUEST) return group.request(MessageType.PREV)
         val index = index()
-        if (player.currentPosition > 3000 || index <= 0) seek(0)
-        else playSong(queue[index - 1], MessageType.PREV)
+        val previous = if (role == Role.HOST) queue.find { it.id == group.previousPlayed } else null
+        when {
+            player.currentPosition > 3000 -> seek(0)
+            previous != null && previous.id != current?.id -> playSong(previous, MessageType.PREV)
+            index > 0 -> playSong(queue[index - 1], MessageType.PREV)
+            else -> seek(0)
+        }
     }
 
     fun next() {
@@ -668,8 +670,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun volume(value: Float) { player.volume = value.coerceIn(0f, 1f) }
-
-    fun startWithoutWaiting() = group.startWithoutWaiting()
 
     fun requestHostSong(id: String, action: com.rithwikkr0.soundsync.session.SongAction) = group.requestSong(id, action)
 

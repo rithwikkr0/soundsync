@@ -54,6 +54,9 @@ internal class TransferStore(private val context: Context) {
     private val resolver = context.contentResolver
     private val known = ConcurrentHashMap<String, Record>()
     private val audioCache = ConcurrentHashMap<String, Stamp>()
+    private val receiving = java.util.concurrent.atomic.AtomicReference<Socket?>()
+
+    fun cancelDownload() { receiving.getAndSet(null)?.let { runCatching { it.close() } } }
     private data class Stamp(val size: Long, val modified: Long)
     private data class Record(val stamp: Stamp, val hash: String, val file: File?)
 
@@ -131,7 +134,10 @@ internal class TransferStore(private val context: Context) {
             val coroutine = currentCoroutineContext()
             val temp = File.createTempFile("receive-", ".part", received)
             try {
-                Socket().use { socket ->
+                val socket = Socket()
+                try {
+                    receiving.set(socket)
+                    coroutine.ensureActive()
                     socket.connect(InetSocketAddress(invite.address(), invite.port), 4_000)
                     socket.soTimeout = 15_000
                     val wire = Wire(socket)
@@ -149,6 +155,9 @@ internal class TransferStore(private val context: Context) {
                             progress((count * 100 / offer.size).toInt().coerceAtMost(99))
                         }
                     }
+                } finally {
+                    receiving.compareAndSet(socket, null)
+                    runCatching { socket.close() }
                 }
                 coroutine.ensureActive()
                 val target = File(received, "${offer.hash}.audio")
@@ -160,18 +169,29 @@ internal class TransferStore(private val context: Context) {
             }
         }
 
-    fun size(): Long = received.listFiles()?.sumOf { it.length() } ?: 0L
-
-    fun prune(keep: Set<String>) {
-        received.listFiles()?.filter { it.extension == "audio" && it.nameWithoutExtension !in keep }?.forEach {
-            it.delete()
-            audioCache.remove(it.nameWithoutExtension)
-        }
+    fun usage(): CacheUsage {
+        val downloads = audioFiles(received)
+        val sources = audioFiles(staged)
+        return CacheUsage(downloads.sumOf(File::length), downloads.size, sources.sumOf(File::length), sources.size)
     }
 
-    fun pruneSources(keep: Set<String>) {
-        staged.listFiles()?.filter { it.extension == "audio" && it.nameWithoutExtension !in keep }?.forEach { it.delete() }
+    fun prune(keep: Set<String>): Map<String, Long> = deleteOutside(received, keep).also { removed ->
+        removed.keys.forEach(audioCache::remove)
+    }
+
+    fun pruneSources(keep: Set<String>): Map<String, Long> = deleteOutside(staged, keep).also {
         known.entries.removeAll { it.value.file?.isFile == false }
+    }
+
+    private fun audioFiles(directory: File) = directory.listFiles()?.filter { it.extension == "audio" }.orEmpty()
+
+    private fun deleteOutside(directory: File, keep: Set<String>): Map<String, Long> = buildMap {
+        for (file in audioFiles(directory)) {
+            val hash = file.nameWithoutExtension
+            if (hash in keep) continue
+            val size = file.length()
+            if (file.delete()) put(hash, size)
+        }
     }
 
     private fun fingerprint(song: Song): Stamp? {

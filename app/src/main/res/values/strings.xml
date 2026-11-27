@@ -201,4 +201,13 @@
     <string name="guest_added">%1$s added a song</string>
     <string name="guest_removed">%1$s removed a song</string>
     <string name="guest_moved">%1$s reordered the queue</string>
+    <plurals name="cache_files">
+        <item quantity="one">%1$d verified download</item>
+        <item quantity="other">%1$d verified downloads</item>
+    </plurals>
+    <string name="staged_amount">Host staged files (%2$d) · %1$s</string>
+    <string name="transfer_events">Transfer activity</string>
+    <string name="prefetch_started">Prefetch started for %1$s</string>
+    <string name="transfer_verified">Ready · %1$s verified (%2$s)</string>
+    <string name="transfer_deleted">Deleted %1$s (%2$s)</string>
 </resources>

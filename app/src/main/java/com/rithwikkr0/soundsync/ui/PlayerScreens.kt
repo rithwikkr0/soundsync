@@ -41,6 +41,7 @@ import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.playback.PlaybackState
 import com.rithwikkr0.soundsync.playback.RepeatMode
 import com.rithwikkr0.soundsync.session.GroupState
+import com.rithwikkr0.soundsync.session.LocalTrack
 import com.rithwikkr0.soundsync.session.Role
 import java.util.Locale
 
@@ -198,7 +199,9 @@ fun QueueScreen(vm: SoundViewModel, playback: PlaybackState, group: GroupState) 
         itemsIndexed(playback.queue, key = { _, song -> song.id }) { index, song ->
             var menu by remember { mutableStateOf(false) }
             SongRow(song, playback.song?.id == song.id || song.id == hovering,
-                { vm.playback { playAt(index) } }, enabled = editable) {
+                { vm.playback { playAt(index) } }, enabled = editable, status = {
+                    TrackStatus(if (guest) group.localTracks[song.id] else LocalTrack(ready = true))
+                }) {
                 val reorderDescription = stringResource(R.string.drag_reorder, song.title)
                 Icon(Icons.Rounded.DragHandle, reorderDescription,
                     Modifier.size(48.dp).padding(11.dp).pointerInput(song.id, editable) {
@@ -206,10 +209,12 @@ fun QueueScreen(vm: SoundViewModel, playback: PlaybackState, group: GroupState) 
                         var y = 0f
                         var target: String? = null
                         var after = false
+                        var origin = -1
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 val row = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == song.id }
                                 y = (row?.let { it.offset + it.size / 2 } ?: 0).toFloat()
+                                origin = row?.index ?: -1
                                 dragged = song.id
                                 hovering = null
                                 target = null
@@ -222,7 +227,7 @@ fun QueueScreen(vm: SoundViewModel, playback: PlaybackState, group: GroupState) 
                                 }
                                 if (row != null) {
                                     target = row.key as? String
-                                    after = row.index > index
+                                    after = row.index > origin
                                     hovering = target
                                 }
                             },
@@ -252,7 +257,8 @@ fun QueueScreen(vm: SoundViewModel, playback: PlaybackState, group: GroupState) 
 }
 
 @Composable
-private fun SongRow(song: Song, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true, actions: @Composable RowScope.() -> Unit) {
+private fun SongRow(song: Song, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true,
+    status: @Composable () -> Unit = {}, actions: @Composable RowScope.() -> Unit) {
     val color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(color).clickable(enabled = enabled, onClick = onClick)
         .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -263,6 +269,7 @@ private fun SongRow(song: Song, selected: Boolean, onClick: () -> Unit, enabled:
                 duration(song.durationMs)).joinToString("  ·  ")
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            status()
         }
         actions()
     }
