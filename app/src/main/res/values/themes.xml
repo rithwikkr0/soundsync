@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.SoundSync" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111017</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <style name="Theme.SoundSync.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#111017</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_sound</item>
+        <item name="postSplashScreenTheme">@style/Theme.SoundSync</item>
+    </style>
+</resources>
