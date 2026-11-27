@@ -37,10 +37,19 @@ internal class ControlLink(
     val key: String,
 ) : Closeable {
     private val outbound = Channel<Frame>(128)
+    private val catalogOutbound = Channel<Frame>(2)
     private val closed = AtomicBoolean(false)
     val live get() = !closed.get()
 
     init { wire.socket.soTimeout = CONTROL_TIMEOUT }
+
+    suspend fun sendCatalog(frame: Frame): Boolean =
+        try {
+            catalogOutbound.send(frame)
+            true
+        } catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
+            false
+        }
 
     fun send(frame: Frame) {
         if (!outbound.trySend(frame).isSuccess) close()
@@ -49,7 +58,11 @@ internal class ControlLink(
     fun start(scope: CoroutineScope, received: (Frame) -> Unit, disconnected: () -> Unit) {
         scope.launch(Dispatchers.IO) {
             try {
-                for (frame in outbound) {
+                while (live) {
+                    val frame = kotlinx.coroutines.selects.select<Frame?> {
+                        outbound.onReceiveCatching { it.getOrNull() }
+                        catalogOutbound.onReceiveCatching { it.getOrNull() }
+                    } ?: break
                     ProtocolCodec.write(wire.output, frame)
                     if (frame.type == MessageType.BYE) break
                 }
@@ -72,6 +85,7 @@ internal class ControlLink(
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             outbound.close()
+            catalogOutbound.close()
             runCatching { wire.close() }
         }
     }

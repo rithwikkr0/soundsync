@@ -35,3 +35,9 @@ The guest looks for a verified cache or a local library file with matching bytes
 The guest initially requests 12 clock exchanges and then one roughly every three seconds. It estimates RTT and clock offset from four timestamps, ranks samples by RTT, uses the low-delay median, and smooths later estimates. Most scheduled actions use a 450 ms lead. The guest converts host time to local time and applies its own earbud advance. A late guest schedules a fresh local deadline and seeks to the position expected at that deadline.
 
 The player compares its position with the current timeline once a second. It uses a speed adjustment up to 1% for moderate drift and can seek for larger drift. A hard correction is limited to once per three seconds. On a network drop, reconnect retries use exponential backoff for about 60 seconds. Reconnected guests sample the clock again and request any audio they still need. A host whose network address changes displays a new invite address. Guests may need to rejoin using it.
+
+## Host library catalog
+
+The host sends the catalog separately from the shared queue. CATALOG_PAGE and CATALOG_DELTA have a revision, a zero-based page, a last flag, and gzip-compressed Base64 JSON containing up to 200 rows. A delta includes the base revision, changed metadata rows, and removal rows with a remove ID. Metadata consists of stable ID, title, artist, album, duration in milliseconds, and byte size. A catalog packet has no file URI or audio data.
+
+A guest browsing the catalog sends no data requests. SONG_REQUEST is a request to PLAY, NEXT, or ADD a named stable ID. The host resolves the ID against its current library and prioritizes the song on the ordinary transfer lane.

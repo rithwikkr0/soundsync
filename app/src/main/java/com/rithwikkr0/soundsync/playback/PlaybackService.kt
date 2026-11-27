@@ -123,7 +123,7 @@ class PlaybackService : MediaSessionService() {
     private val click by lazy { calibrationSong(this) }
     private val group by lazy {
         GroupSession(this, scope, { messages.tryEmit(it) }, ::onRole, ::onRemoteQueue,
-            ::schedule, ::pauseLocal, { click }, ::handleGuest)
+            ::schedule, ::pauseLocal, { click }, ::handleGuest, ::acceptCatalogSong)
     }
     val groupState get() = group.status
     private val role get() = group.status.value.role
@@ -135,6 +135,7 @@ class PlaybackService : MediaSessionService() {
     private var timingDevice = "manual"
     private var timingJob: Job? = null
     private var calibrationReturn: Timeline? = null
+    private var catalogJob: Job? = null
     private var journalQueue = emptyList<Song>()
     private var originalQueue = emptyList<Song>()
     private var queue = emptyList<Song>()
@@ -649,7 +650,48 @@ class PlaybackService : MediaSessionService() {
 
     fun volume(value: Float) { player.volume = value.coerceIn(0f, 1f) }
 
-    fun startWithoutWaiting() = group.publishPending()
+    fun startWithoutWaiting() = group.startWithoutWaiting()
+
+    fun requestHostSong(id: String, action: com.rithwikkr0.soundsync.session.SongAction) = group.requestSong(id, action)
+
+    private fun acceptCatalogSong(song: Song, action: com.rithwikkr0.soundsync.session.SongAction): Boolean {
+        if (role != Role.HOST) return false
+        val present = queue.any { it.id == song.id }
+        if (!present && queue.size >= GroupTransfer.MAX_QUEUE) {
+            messages.tryEmit(R.string.queue_limit)
+            return false
+        }
+        if (action == com.rithwikkr0.soundsync.session.SongAction.NEXT && current?.id != song.id) {
+            val insertAt = (index() + 1).coerceAtLeast(0)
+            val rest = queue.filterNot { it.id == song.id }
+            val active = rest.indexOfFirst { it.id == current?.id }
+            val next = if (active >= 0) active + 1 else insertAt.coerceAtMost(rest.size)
+            queue = rest.toMutableList().apply { add(next, song) }
+            val original = originalQueue.filterNot { it.id == song.id }
+            originalQueue = original.toMutableList().apply {
+                add(original.indexOfFirst { it.id == current?.id } + 1, song)
+            }
+            publish()
+        } else if (!present) add(listOf(song))
+        if (action == com.rithwikkr0.soundsync.session.SongAction.PLAY) playSong(song, MessageType.PLAY)
+        return true
+    }
+
+    private fun refreshHostCatalog() {
+        if (catalogJob?.isActive == true) return
+        val library = com.rithwikkr0.soundsync.data.Library(this)
+        catalogJob = scope.launch {
+            library.changes().collect {
+                val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+                    else Manifest.permission.READ_EXTERNAL_STORAGE
+                val values = withContext(Dispatchers.IO) {
+                    runCatching { library.songs(checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
+                        .getOrElse { library.songs(false) }
+                }
+                group.refreshCatalog(values)
+            }
+        }
+    }
 
     private fun handleGuest(type: MessageType, id: String?, position: Long) {
         when (type) {
@@ -706,6 +748,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun onRole(role: Role) {
+        if (role == Role.HOST) refreshHostCatalog() else { catalogJob?.cancel(); catalogJob = null }
         if (role == Role.GUEST && previousRole != Role.GUEST) {
             pauseLocal()
             player.clearMediaItems()

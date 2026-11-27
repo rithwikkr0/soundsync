@@ -13,6 +13,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.rithwikkr0.soundsync.R
+import kotlinx.coroutines.channels.awaitClose
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -48,6 +49,22 @@ data class Song(
 class Library(private val context: Context) {
     private val resolver = context.contentResolver
     private val imports = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+
+    internal fun changes() = kotlinx.coroutines.flow.callbackFlow {
+        val observer = object : android.database.ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) { trySend(Unit) }
+        }
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(Unit) }
+        val registered = runCatching {
+            resolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
+        }.isSuccess
+        imports.registerOnSharedPreferenceChangeListener(listener)
+        trySend(Unit)
+        awaitClose {
+            imports.unregisterOnSharedPreferenceChangeListener(listener)
+            if (registered) resolver.unregisterContentObserver(observer)
+        }
+    }
 
     fun songs(mediaAllowed: Boolean): List<Song> {
         val saved = JSONArray(imports.getString("songs", "[]"))

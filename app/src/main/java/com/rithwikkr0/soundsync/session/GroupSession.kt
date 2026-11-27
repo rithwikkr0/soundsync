@@ -51,6 +51,10 @@ data class GroupState(
     val shortCode: String? = null,
     val devices: List<Device> = emptyList(),
     val guestControls: Boolean = false,
+    val catalog: List<Song> = emptyList(),
+    val catalogLoaded: Boolean = false,
+    val localTracks: Map<String, LocalTrack> = emptyMap(),
+    val strictWait: Boolean = false,
     val waiting: Boolean = false,
     val resume: Boolean = false,
     val calibrating: Boolean = false,
@@ -69,6 +73,7 @@ internal class GroupSession(
     private val silence: () -> Unit,
     private val click: () -> Song,
     private val guestCommand: (MessageType, String?, Long) -> Unit,
+    private val songCommand: (Song, SongAction) -> Boolean,
 ) : Closeable {
     private val state = MutableStateFlow(GroupState())
     val status = state.asStateFlow()
@@ -83,6 +88,12 @@ internal class GroupSession(
     val activeTimeline get() = timeline
     val offset get() = if (host != null) 0L else estimator.estimate?.offset ?: 0L
     private var pending: PlaybackRequest? = null
+    private val catalog = HostCatalog(scope)
+    private var catalogReader = CatalogReader()
+    private var catalogFrames = kotlinx.coroutines.channels.Channel<Frame>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private var catalogJob: Job? = null
+    private var urgent: String? = null
+    private val strictSongs = mutableSetOf<String>()
     private var queue = emptyList<Song>()
     private var queueShuffle = false
     private var queueRepeat = RepeatMode.OFF
@@ -109,17 +120,46 @@ internal class GroupSession(
         this.queue = queue
         queueShuffle = shuffled
         queueRepeat = mode
-        transfers.update(queue, pending?.song?.id ?: timeline?.id?.takeUnless { it == CALIBRATION_ID } ?: id, shuffled, mode)
+        transfers.update(queue, pending?.song?.id ?: timeline?.id?.takeUnless { it == CALIBRATION_ID } ?: id, shuffled, mode, urgent)
+    }
+
+    fun refreshCatalog(songs: List<Song>) {
+        if (state.value.role == Role.HOST) catalog.update(songs)
+    }
+
+    fun requestSong(id: String, action: SongAction) {
+        if (!state.value.guestControls) {
+            message(R.string.controls_disabled)
+            return
+        }
+        client?.send(Frame(MessageType.SONG_REQUEST, JSONObject().put("id", id).put("action", action.name)))
+    }
+
+    fun startWithoutWaiting() {
+        if (pending?.song?.id !in strictSongs) publishPending()
+    }
+
+    private fun hostSongRequest(body: JSONObject): Boolean {
+        val song = catalog.get(body.optString("id")) ?: return false
+        val action = SongAction.entries.find { it.name == body.optString("action") } ?: return false
+        val wasStrict = song.id in strictSongs
+        val oldUrgent = urgent
+        strictSongs.add(song.id)
+        urgent = if (action == SongAction.PLAY) null else song.id
+        if (songCommand(song, action)) return true
+        urgent = oldUrgent
+        if (!wasStrict) strictSongs.remove(song.id)
+        return false
     }
 
     fun hostTransport(type: MessageType, song: Song, position: Long, playing: Boolean, scheduledAt: Long? = null) {
         if (host == null) return
         val request = PlaybackRequest(type, song, position.coerceAtLeast(0), playing, scheduledAt)
         pending = request
-        if (song.id != CALIBRATION_ID) transfers.update(queue, song.id, queueShuffle, queueRepeat)
+        if (song.id != CALIBRATION_ID) transfers.update(queue, song.id, queueShuffle, queueRepeat, urgent)
         if (pending !== request) return
         if (playing && song.id != CALIBRATION_ID && transfers.hasPending(song.id)) {
-            state.value = state.value.copy(waiting = true)
+            state.value = state.value.copy(waiting = true, strictWait = song.id in strictSongs)
         } else publishPending()
     }
 
@@ -128,7 +168,7 @@ internal class GroupSession(
         pending = null
         val value = hostEngine.schedule(request.song.id, request.position, request.playing, now(), request.scheduledAt)
         timeline = value
-        state.value = state.value.copy(waiting = false, calibrating = value.id == CALIBRATION_ID && value.playing)
+        state.value = state.value.copy(waiting = false, strictWait = false, calibrating = value.id == CALIBRATION_ID && value.playing)
         apply(value, request.song, 0)
         host?.links?.forEach { it.send(value.frame(request.type)) }
     }
@@ -311,6 +351,7 @@ internal class GroupSession(
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
             devices[peer.id] = Device(peer.id, peer.name, Role.GUEST)
             transfers.newPeer(peer)
+            catalog.attach(peer)
             timeline?.let { peer.send(it.frame(MessageType.STATE)) }
             broadcastDevices()
         }
@@ -320,6 +361,7 @@ internal class GroupSession(
         scope.launch {
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
             if (frame.type == MessageType.TRACK_READY) transfers.hostStatus(peer, frame.body)
+            if (frame.type == MessageType.SONG_REQUEST && state.value.guestControls) hostSongRequest(frame.body)
             if (frame.type == MessageType.DEVICE_UPDATE) {
                 val row = devices[peer.id] ?: return@launch
                 devices[peer.id] = row.copy(
@@ -341,11 +383,13 @@ internal class GroupSession(
             if (host?.links?.any { it.id == peer.id } != false) return@launch
             devices.remove(peer.id)
             transfers.peerLeft(peer)
+            catalog.detach(peer)
             broadcastDevices()
         }
     }
 
     private fun updateTransfers() {
+        state.value = state.value.copy(localTracks = transfers.localStates())
         if (host != null) {
             val request = pending
             if (request != null && request.playing && !transfers.hasPending(request.song.id)) publishPending()
@@ -408,6 +452,20 @@ internal class GroupSession(
 
     private fun attachGuest(link: ControlLink, name: String) {
         client = link
+        catalogJob?.cancel()
+        catalogFrames.close()
+        val inbox = kotlinx.coroutines.channels.Channel<Frame>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        catalogFrames = inbox
+        catalogReader = CatalogReader()
+        catalogJob = scope.launch {
+            for (frame in inbox) {
+                val rows = withContext(Dispatchers.Default) { runCatching { CatalogWire.rows(frame.body) }.getOrNull() }
+                if (client !== link || rows == null) continue
+                runCatching { catalogReader.accept(frame, rows) }.getOrNull()?.let {
+                    state.value = state.value.copy(catalog = it, catalogLoaded = true)
+                }
+            }
+        }
         guestEngine = GuestEngine()
         outstanding.clear()
         timeline = null
@@ -493,6 +551,7 @@ internal class GroupSession(
                     }
                 }
             }
+            MessageType.CATALOG_PAGE, MessageType.CATALOG_DELTA -> catalogFrames.trySend(frame).let { }
             MessageType.QUEUE_UPDATE -> transfers.readCatalog(frame.body)
             MessageType.TRACK_OFFER -> Offer.fromJson(frame.body)?.let(transfers::receiveOffer)
             MessageType.DEVICE_UPDATE -> {
@@ -539,6 +598,11 @@ internal class GroupSession(
     }
 
     fun end(error: Int? = null) {
+        catalogJob?.cancel()
+        catalogFrames.close()
+        catalog.clear()
+        urgent = null
+        strictSongs.clear()
         connectionJob?.cancel()
         connectionJob = null
         housekeeping?.cancel()

@@ -47,7 +47,7 @@ import com.rithwikkr0.soundsync.session.Invite
 import com.rithwikkr0.soundsync.session.Role
 
 private enum class Destination(val title: Int) {
-    Library(R.string.library), Queue(R.string.queue), Together(R.string.together), Settings(R.string.settings)
+    Library(R.string.library), HostLibrary(R.string.host_library), Queue(R.string.queue), Together(R.string.together), Settings(R.string.settings)
 }
 
 @Composable
@@ -157,7 +157,13 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val current = entry?.destination?.route
+    val destinations = Destination.entries.filter { it != Destination.HostLibrary || group.role == Role.GUEST }
     val mainPage = Destination.entries.any { it.name == current }
+    LaunchedEffect(group.role, current) {
+        if (current == Destination.HostLibrary.name && group.role != Role.GUEST) {
+            nav.popBackStack(Destination.Library.name, false)
+        }
+    }
     fun navigate(route: String) {
         if (current != route) nav.navigate(route) { launchSingleTop = true }
     }
@@ -235,7 +241,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                 if (mainPage) Column {
                     player.song?.let { MiniPlayer(player, { navigate("playing") }) { vm.playback { toggle() } } }
                     if (!rail) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                        Destination.entries.forEach { item ->
+                        destinations.forEach { item ->
                             NavigationBarItem(selected = current == item.name, onClick = {
                                 nav.navigate(item.name) {
                                     popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -255,7 +261,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
         ) { inset ->
             Row(Modifier.fillMaxSize().padding(inset)) {
                 if (rail && mainPage) NavigationRail {
-                    Destination.entries.forEach { item ->
+                    destinations.forEach { item ->
                         NavigationRailItem(selected = current == item.name, onClick = {
                             nav.navigate(item.name) {
                                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -269,6 +275,9 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                     composable(Destination.Library.name) {
                         LibraryScreen(vm, audioAllowed, { requestAudio() }) { picker.launch(arrayOf("audio/*")) }
                     }
+                    composable(Destination.HostLibrary.name) {
+                        if (group.role == Role.GUEST) HostLibraryScreen(vm, group)
+                    }
                     composable(Destination.Queue.name) { QueueScreen(vm, player) }
                     composable(Destination.Together.name) {
                         TogetherScreen(vm, group, { withNetwork("host") }, { withNetwork("scan") }, {
@@ -278,7 +287,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                             if (group.waiting) {
                                 Text(stringResource(R.string.preparing_song), style = MaterialTheme.typography.titleMedium)
                                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                                if (group.role == Role.HOST) OutlinedButton({ vm.playback { startWithoutWaiting() } }) {
+                                if (group.role == Role.HOST && !group.strictWait) OutlinedButton({ vm.playback { startWithoutWaiting() } }) {
                                     Text(stringResource(R.string.start_without_waiting))
                                 }
                             }
@@ -323,7 +332,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
 @Composable
 private fun DestinationIcon(destination: Destination) {
     val icon = when (destination) {
-        Destination.Library -> Icons.Rounded.LibraryMusic
+        Destination.Library, Destination.HostLibrary -> Icons.Rounded.LibraryMusic
         Destination.Queue -> Icons.AutoMirrored.Rounded.QueueMusic
         Destination.Together -> Icons.Rounded.Groups
         Destination.Settings -> Icons.Rounded.Settings

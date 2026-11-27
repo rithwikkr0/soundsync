@@ -175,4 +175,15 @@
     <string name="background_help">Keep listening in the background</string>
     <string name="background_help_copy">On vivo, Xiaomi, Oppo, and similar phones, open SoundSync’s app settings and allow background activity. Enable Auto-start if your phone offers it.</string>
     <string name="session_help_settings">Open app settings</string>
+    <string name="host_library">Host library</string>
+    <string name="host_library_hint">Browse the host’s songs.</string>
+    <string name="host_library_empty">The host has no songs to share.</string>
+    <string name="search_host_library">Search host library</string>
+    <string name="play_next">Play next</string>
+    <string name="not_on_phone">Not on this phone</string>
+    <string name="track_ready">Ready</string>
+    <string name="track_waiting">Waiting</string>
+    <string name="track_failed">Failed</string>
+    <string name="track_downloading">Downloading %1$d%%</string>
+    <string name="on_this_phone">On this phone</string>
 </resources>

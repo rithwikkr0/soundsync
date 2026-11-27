@@ -30,6 +30,8 @@ internal class GroupTransfer(
 ) {
     private var hostQueue = emptyList<Song>()
     private var focus: String? = null
+    private var urgent: String? = null
+    private val localStatuses = mutableMapOf<String, LocalTrack>()
     private var repeat = RepeatMode.OFF
     private var shuffle = false
     private var window = emptyList<String>()
@@ -51,15 +53,17 @@ internal class GroupTransfer(
 
     fun configure(delete: Boolean) { autoDelete = delete }
 
-    fun update(queue: List<Song>, trackId: String?, shuffled: Boolean, mode: RepeatMode) {
+    fun update(queue: List<Song>, trackId: String?, shuffled: Boolean, mode: RepeatMode, requested: String? = null) {
         if (host() == null) return
         val active = trackId?.takeIf { id -> queue.any { it.id == id } } ?: queue.firstOrNull()?.id
-        if (hostQueue == queue && focus == active && shuffle == shuffled && repeat == mode) return
+        if (hostQueue == queue && focus == active && shuffle == shuffled && repeat == mode && urgent == requested) return
+        urgent = requested
         hostQueue = queue
         focus = active
         shuffle = shuffled
         repeat = mode
-        window = priority(queue, active, mode)
+        val standard = priority(queue, active, mode)
+        window = (listOfNotNull(active, requested?.takeIf { target -> queue.any { it.id == target } }) + standard).distinct()
         sourceJob?.cancel()
         sourceCleanup?.cancel()
         offered.keys.retainAll(window.toSet())
@@ -156,6 +160,8 @@ internal class GroupTransfer(
 
     fun localSong(id: String) = downloaded[id]?.second
 
+    fun localStates() = localStatuses.toMap()
+
     fun guestStatus(): TransferStatus? = guestStatus
 
     fun readCatalog(body: JSONObject) {
@@ -164,13 +170,21 @@ internal class GroupTransfer(
         val rows = List(incoming.length().coerceAtMost(MAX_QUEUE)) { incoming.optJSONObject(it) }
             .mapNotNull { it?.let(::remoteSong) }.distinctBy { it.id }
         guestQueue = rows
-        window = List(order.length().coerceAtMost(4)) { order.optString(it) }.filter { id -> rows.any { it.id == id } }
+        window = List(order.length().coerceAtMost(5)) { order.optString(it) }.filter { id -> rows.any { it.id == id } }
         focus = window.firstOrNull()
         shuffle = body.optBoolean("shuffled")
         repeat = RepeatMode.entries.find { it.name == body.optString("repeat") } ?: RepeatMode.OFF
         failed.clear()
         guestOffers.keys.retainAll(window.toSet())
-        if (guestDownloadId !in window) downloadJob?.cancel().also { downloadJob = null }
+        val next = window.firstOrNull { it !in downloaded }
+        if (guestDownloadId != null && guestDownloadId != next &&
+            window.indexOf(guestDownloadId) !in 0..window.indexOf(next)
+        ) {
+            localStatuses.remove(guestDownloadId)
+            downloadJob?.cancel()
+            downloadJob = null
+            guestDownloadId = null
+        }
         onGuestQueue(rows, shuffle, repeat)
     }
 
@@ -234,6 +248,7 @@ internal class GroupTransfer(
 
     private fun sendStatus(offer: Offer, percent: Int?, mode: String) {
         val link = guest()?.second ?: return
+        localStatuses[offer.song.id] = LocalTrack(percent, mode == "ready", mode == "failed" || mode == "storage")
         if (offer.song.id == focus) {
             val issue = when (mode) {
                 "storage" -> R.string.storage_low
@@ -257,6 +272,7 @@ internal class GroupTransfer(
             downloaded[key]?.first
         }.toSet()
         downloaded.keys.retainAll(keepIds)
+        localStatuses.keys.retainAll(keepIds)
         cacheCleanup?.cancel()
         cacheCleanup = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             delay(150)
@@ -304,6 +320,8 @@ internal class GroupTransfer(
         guestOffers.clear()
         downloaded.clear()
         window = emptyList()
+        localStatuses.clear()
+        urgent = null
         focus = null
         lastPlaying = null
         guestStatus = null
