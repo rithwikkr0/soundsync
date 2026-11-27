@@ -19,6 +19,8 @@ data class Settings(
     val maxGuests: Int = 4,
     val autoDelete: Boolean = true,
     val diagnostics: Boolean = false,
+    val guestPlayback: Boolean = true,
+    val guestQueue: Boolean = true,
 )
 
 class SettingsStore(context: Context) {
@@ -27,7 +29,7 @@ class SettingsStore(context: Context) {
 
     private fun read(p: Preferences) =
         Settings(p[onboarded] ?: false, p[nickname].orEmpty(), p[light] ?: false,
-            p[dynamic] ?: false, p[maxGuests] ?: 4, p[autoDelete] ?: true, p[diagnostics] ?: false)
+            p[dynamic] ?: false, p[maxGuests] ?: 4, p[autoDelete] ?: true, p[diagnostics] ?: false, p[guestPlayback] ?: true, p[guestQueue] ?: true)
 
     suspend fun update(transform: (Settings) -> Settings) {
         store.edit {
@@ -39,6 +41,8 @@ class SettingsStore(context: Context) {
             it[maxGuests] = value.maxGuests.coerceIn(1, 4)
             it[autoDelete] = value.autoDelete
             it[diagnostics] = value.diagnostics
+            it[guestPlayback] = value.guestPlayback
+            it[guestQueue] = value.guestQueue
         }
     }
 
@@ -58,6 +62,8 @@ class SettingsStore(context: Context) {
         val maxGuests = intPreferencesKey("max_guests")
         val autoDelete = booleanPreferencesKey("delete_transfers")
         val diagnostics = booleanPreferencesKey("diagnostics")
+        val guestPlayback = booleanPreferencesKey("guest_playback")
+        val guestQueue = booleanPreferencesKey("guest_queue")
     }
 }
 

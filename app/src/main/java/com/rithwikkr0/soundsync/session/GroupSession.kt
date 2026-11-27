@@ -50,7 +50,9 @@ data class GroupState(
     val invite: Invite? = null,
     val shortCode: String? = null,
     val devices: List<Device> = emptyList(),
-    val guestControls: Boolean = false,
+    val guestPlayback: Boolean = false,
+    val guestQueue: Boolean = false,
+    val notice: GuestNotice? = null,
     val catalog: List<Song> = emptyList(),
     val catalogLoaded: Boolean = false,
     val localTracks: Map<String, LocalTrack> = emptyMap(),
@@ -72,7 +74,8 @@ internal class GroupSession(
     private val apply: (Timeline, Song, Long) -> Unit,
     private val silence: () -> Unit,
     private val click: () -> Song,
-    private val guestCommand: (MessageType, String?, Long) -> Unit,
+    private val guestCommand: (MessageType, String?, Long) -> Boolean,
+    private val editCommand: (QueueEdit, String, String?, Boolean) -> Boolean,
     private val songCommand: (Song, SongAction) -> Boolean,
 ) : Closeable {
     private val state = MutableStateFlow(GroupState())
@@ -88,6 +91,11 @@ internal class GroupSession(
     val activeTimeline get() = timeline
     val offset get() = if (host != null) 0L else estimator.estimate?.offset ?: 0L
     private var pending: PlaybackRequest? = null
+    private var allowPlayback = true
+    private var allowQueue = true
+    private var requestSequence = 0L
+    private var appliedSequence = 0L
+    private val commandWindows = mutableMapOf<String, CommandWindow>()
     private val catalog = HostCatalog(scope)
     private var catalogReader = CatalogReader()
     private var catalogFrames = kotlinx.coroutines.channels.Channel<Frame>(kotlinx.coroutines.channels.Channel.UNLIMITED)
@@ -128,11 +136,21 @@ internal class GroupSession(
     }
 
     fun requestSong(id: String, action: SongAction) {
-        if (!state.value.guestControls) {
-            message(R.string.controls_disabled)
+        sendRequest(MessageType.SONG_REQUEST, JSONObject().put("id", id).put("action", action.name), queueEdit = true)
+    }
+
+    fun requestEdit(action: QueueEdit, id: String, target: String? = null, after: Boolean = false) {
+        sendRequest(MessageType.QUEUE_EDIT, JSONObject().put("edit", action.name).put("id", id)
+            .put("target", target).put("after", after), queueEdit = true)
+    }
+
+    private fun sendRequest(type: MessageType, body: JSONObject, queueEdit: Boolean) {
+        val link = client ?: return
+        if (queueEdit && !state.value.guestQueue || !queueEdit && !state.value.guestPlayback) {
+            message(if (queueEdit) R.string.queue_controls_disabled else R.string.playback_controls_disabled)
             return
         }
-        client?.send(Frame(MessageType.SONG_REQUEST, JSONObject().put("id", id).put("action", action.name)))
+        link.send(Frame(type, body.put("request", true).put("command", ++requestSequence)))
     }
 
     fun startWithoutWaiting() {
@@ -183,12 +201,7 @@ internal class GroupSession(
     }
 
     fun request(type: MessageType, id: String? = null, position: Long = 0) {
-        val link = client ?: return
-        if (!state.value.guestControls) {
-            message(R.string.controls_disabled)
-            return
-        }
-        link.send(Frame(type, JSONObject().put("request", true).put("id", id).put("position", position)))
+        sendRequest(type, JSONObject().put("id", id).put("position", position), queueEdit = id != null && type == MessageType.PLAY)
     }
 
     fun timing(value: Int) {
@@ -287,7 +300,8 @@ internal class GroupSession(
 
     fun host(name: String, capacity: Int, autoDelete: Boolean) {
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
-        state.value = GroupState(role = Role.HOST, connection = Connection.JOINING, timingMs = timing)
+        state.value = GroupState(role = Role.HOST, connection = Connection.JOINING, timingMs = timing,
+            guestPlayback = allowPlayback, guestQueue = allowQueue)
         transfers.configure(autoDelete)
         onRole(Role.HOST)
         connectionJob = scope.launch {
@@ -340,10 +354,14 @@ internal class GroupSession(
             devices = devices.values.toList())
     }
 
-    fun allowGuestControls(allowed: Boolean) {
-        if (host == null) return
-        state.value = state.value.copy(guestControls = allowed)
-        broadcastDevices()
+    fun allowGuestControls(playback: Boolean, queue: Boolean) {
+        if (allowPlayback == playback && allowQueue == queue) return
+        allowPlayback = playback
+        allowQueue = queue
+        if (state.value.role == Role.HOST) {
+            state.value = state.value.copy(guestPlayback = playback, guestQueue = queue)
+            broadcastDevices()
+        }
     }
 
     private fun hostConnected(peer: ControlLink) {
@@ -361,7 +379,6 @@ internal class GroupSession(
         scope.launch {
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
             if (frame.type == MessageType.TRACK_READY) transfers.hostStatus(peer, frame.body)
-            if (frame.type == MessageType.SONG_REQUEST && state.value.guestControls) hostSongRequest(frame.body)
             if (frame.type == MessageType.DEVICE_UPDATE) {
                 val row = devices[peer.id] ?: return@launch
                 devices[peer.id] = row.copy(
@@ -370,18 +387,56 @@ internal class GroupSession(
                     accuracy = Accuracy.entries.find { it.name == frame.body.optString("accuracy") } ?: Accuracy.SYNCING)
                 broadcastDevices()
             }
-            if (state.value.guestControls && frame.type in transportMessages && frame.body.optBoolean("request")) {
-                val id = frame.body.optString("id").ifBlank { null }
-                val position = frame.body.optLong("position", 0).coerceIn(0, 24 * 60 * 60 * 1_000L)
-                guestCommand(frame.type, id, position)
+            if (frame.body.optBoolean("request")) hostCommand(peer, frame)
+        }
+    }
+
+    private fun hostCommand(peer: ControlLink, frame: Frame) {
+        if (frame.type !in transportMessages && frame.type != MessageType.SONG_REQUEST && frame.type != MessageType.QUEUE_EDIT) return
+        val body = frame.body
+        if (!commandWindows.getOrPut(peer.id, ::CommandWindow).accept(body.optLong("command"), now())) return
+        val id = body.optString("id").takeIf { it.isNotBlank() && it.length <= 80 }
+        val queueEdit = frame.type == MessageType.SONG_REQUEST || frame.type == MessageType.QUEUE_EDIT ||
+            (frame.type == MessageType.PLAY && body.has("id"))
+        if (queueEdit && !allowQueue || !queueEdit && !allowPlayback) return
+        val action = when (frame.type) {
+            MessageType.SONG_REQUEST -> {
+                if (!hostSongRequest(body)) return
+                when (body.optString("action")) {
+                    "PLAY" -> GuestAction.PICKED
+                    "NEXT" -> GuestAction.PLAY_NEXT
+                    else -> GuestAction.ADDED
+                }
+            }
+            MessageType.QUEUE_EDIT -> {
+                val edit = QueueEdit.entries.find { it.name == body.optString("edit") } ?: return
+                if (id == null || !editCommand(edit, id, body.optString("target"), body.optBoolean("after"))) return
+                if (edit == QueueEdit.REMOVE) GuestAction.REMOVED else GuestAction.MOVED
+            }
+            else -> {
+                if (body.has("id") && id == null) return
+                if (!guestCommand(frame.type, id, body.optLong("position").coerceIn(0, 86_400_000))) return
+                when (frame.type) {
+                    MessageType.PLAY -> if (id == null) GuestAction.PLAYED else GuestAction.PICKED
+                    MessageType.PAUSE -> GuestAction.PAUSED
+                    MessageType.SEEK -> GuestAction.SOUGHT
+                    MessageType.NEXT -> GuestAction.SKIPPED
+                    else -> GuestAction.PREVIOUS
+                }
             }
         }
+        val event = GuestNotice(++appliedSequence, peer.name, action)
+        state.value = state.value.copy(notice = event)
+        val result = Frame(MessageType.COMMAND_NOTICE, JSONObject().put("command", event.sequence)
+            .put("name", event.name).put("action", event.action.name))
+        host?.links?.forEach { it.send(result) }
     }
 
     private fun hostDisconnected(peer: ControlLink) {
         scope.launch {
             if (host?.links?.any { it.id == peer.id } != false) return@launch
             devices.remove(peer.id)
+            commandWindows.remove(peer.id)
             transfers.peerLeft(peer)
             catalog.detach(peer)
             broadcastDevices()
@@ -420,7 +475,7 @@ internal class GroupSession(
                 }))
         }
         val frame = Frame(MessageType.DEVICE_UPDATE, JSONObject().put("devices", json)
-            .put("controls", state.value.guestControls))
+            .put("playback", state.value.guestPlayback).put("queue", state.value.guestQueue))
         host?.links?.forEach { it.send(frame) }
     }
 
@@ -551,6 +606,12 @@ internal class GroupSession(
                     }
                 }
             }
+            MessageType.COMMAND_NOTICE -> {
+                val seq = frame.body.optLong("command")
+                val action = GuestAction.entries.find { it.name == frame.body.optString("action") }
+                if (action != null && seq > (state.value.notice?.sequence ?: 0)) state.value = state.value.copy(
+                    notice = GuestNotice(seq, frame.body.optString("name").take(40), action))
+            }
             MessageType.CATALOG_PAGE, MessageType.CATALOG_DELTA -> catalogFrames.trySend(frame).let { }
             MessageType.QUEUE_UPDATE -> transfers.readCatalog(frame.body)
             MessageType.TRACK_OFFER -> Offer.fromJson(frame.body)?.let(transfers::receiveOffer)
@@ -571,7 +632,8 @@ internal class GroupSession(
                             }))
                     }
                 }
-                state.value = state.value.copy(devices = list, guestControls = frame.body.optBoolean("controls"))
+                state.value = state.value.copy(devices = list, guestPlayback = frame.body.optBoolean("playback"),
+                    guestQueue = frame.body.optBoolean("queue"))
             }
             in transportMessages, MessageType.STATE -> receiveTimeline(frame.body)
             else -> Unit
@@ -603,6 +665,9 @@ internal class GroupSession(
         catalog.clear()
         urgent = null
         strictSongs.clear()
+        commandWindows.clear()
+        requestSequence = 0
+        appliedSequence = 0
         connectionJob?.cancel()
         connectionJob = null
         housekeeping?.cancel()

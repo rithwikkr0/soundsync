@@ -186,4 +186,19 @@
     <string name="track_failed">Failed</string>
     <string name="track_downloading">Downloading %1$d%%</string>
     <string name="on_this_phone">On this phone</string>
+    <string name="guests_control_playback">Guests can control playback</string>
+    <string name="guests_edit_queue">Guests can edit the queue</string>
+    <string name="playback_controls_disabled">The host turned off guest playback controls.</string>
+    <string name="queue_controls_disabled">The host turned off guest queue editing.</string>
+    <string name="drag_reorder">Touch and hold to reorder %1$s</string>
+    <string name="guest_played">%1$s started playback</string>
+    <string name="guest_paused">%1$s paused</string>
+    <string name="guest_sought">%1$s changed the playback position</string>
+    <string name="guest_skipped">%1$s skipped</string>
+    <string name="guest_previous">%1$s went back</string>
+    <string name="guest_picked">%1$s picked a song</string>
+    <string name="guest_play_next">%1$s chose the next song</string>
+    <string name="guest_added">%1$s added a song</string>
+    <string name="guest_removed">%1$s removed a song</string>
+    <string name="guest_moved">%1$s reordered the queue</string>
 </resources>

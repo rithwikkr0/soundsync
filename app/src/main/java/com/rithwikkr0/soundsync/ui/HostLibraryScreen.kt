@@ -34,11 +34,11 @@ fun HostLibraryScreen(vm: SoundViewModel, group: GroupState) {
         AlertDialog(onDismissRequest = { selected = null }, title = { Text(song.title) },
             text = {
                 Column {
-                    if (!group.guestControls) Text(stringResource(R.string.controls_disabled))
+                    if (!group.guestQueue) Text(stringResource(R.string.queue_controls_disabled))
                     SongAction.entries.forEach { action ->
                         TextButton(
                             onClick = { vm.playback { requestHostSong(song.id, action) }; selected = null },
-                            enabled = group.guestControls,
+                            enabled = group.guestQueue,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(when (action) {

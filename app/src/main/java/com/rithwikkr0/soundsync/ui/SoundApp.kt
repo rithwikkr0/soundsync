@@ -125,6 +125,11 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
         notifications = notifyPermission == null || context.allowed(notifyPermission)
         vm.refresh(audioAllowed)
     }
+    LaunchedEffect(group.notice?.sequence) {
+        group.notice?.let { notice ->
+            snackbar.showSnackbar(context.getString(notice.action.label, notice.name))
+        }
+    }
     LaunchedEffect(vm, context) {
         vm.messages.collect { (id, args) -> snackbar.showSnackbar(context.getString(id, *args.toTypedArray())) }
     }
@@ -239,7 +244,8 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 if (mainPage) Column {
-                    player.song?.let { MiniPlayer(player, { navigate("playing") }) { vm.playback { toggle() } } }
+                    player.song?.let { MiniPlayer(player, { navigate("playing") },
+                        group.role != Role.GUEST || group.guestPlayback || group.resume) { vm.playback { toggle() } } }
                     if (!rail) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                         destinations.forEach { item ->
                             NavigationBarItem(selected = current == item.name, onClick = {
@@ -278,7 +284,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                     composable(Destination.HostLibrary.name) {
                         if (group.role == Role.GUEST) HostLibraryScreen(vm, group)
                     }
-                    composable(Destination.Queue.name) { QueueScreen(vm, player) }
+                    composable(Destination.Queue.name) { QueueScreen(vm, player, group) }
                     composable(Destination.Together.name) {
                         TogetherScreen(vm, group, { withNetwork("host") }, { withNetwork("scan") }, {
                             pasted = ""
@@ -317,7 +323,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                         }
                     }
                     composable("playing") {
-                        NowPlaying(vm, player, { nav.popBackStack() }) {
+                        NowPlaying(vm, player, group, { nav.popBackStack() }) {
                             if (group.role != Role.SOLO) TimingControls(group.timingMs, quick = true) { vm.playback { nudge(it) } }
                         }
                     }

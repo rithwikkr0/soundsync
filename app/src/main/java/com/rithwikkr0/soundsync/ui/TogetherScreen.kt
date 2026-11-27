@@ -103,7 +103,12 @@ fun TogetherScreen(
                     else EmptyState(Icons.Rounded.Wifi, R.string.no_lan, R.string.no_lan_copy)
                 }
                 item {
-                    SettingToggle(R.string.guest_controls, group.guestControls) { vm.playback { guestControls(it) } }
+                    SettingToggle(R.string.guests_control_playback, group.guestPlayback) { allowed ->
+                        vm.saveSettings { it.copy(guestPlayback = allowed) }
+                    }
+                    SettingToggle(R.string.guests_edit_queue, group.guestQueue) { allowed ->
+                        vm.saveSettings { it.copy(guestQueue = allowed) }
+                    }
                 }
             }
             if (!host && group.connection == Connection.CONNECTED) item {

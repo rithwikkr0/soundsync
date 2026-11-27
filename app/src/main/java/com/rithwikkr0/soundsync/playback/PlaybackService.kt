@@ -45,6 +45,7 @@ import com.rithwikkr0.soundsync.session.CorrectionRecord
 import com.rithwikkr0.soundsync.session.GroupSession
 import com.rithwikkr0.soundsync.session.GroupTransfer
 import com.rithwikkr0.soundsync.session.Invite
+import com.rithwikkr0.soundsync.session.QueueEdit
 import com.rithwikkr0.soundsync.session.MessageType
 import com.rithwikkr0.soundsync.session.Role
 import com.rithwikkr0.soundsync.sync.CALIBRATION_ID
@@ -123,7 +124,7 @@ class PlaybackService : MediaSessionService() {
     private val click by lazy { calibrationSong(this) }
     private val group by lazy {
         GroupSession(this, scope, { messages.tryEmit(it) }, ::onRole, ::onRemoteQueue,
-            ::schedule, ::pauseLocal, { click }, ::handleGuest, ::acceptCatalogSong)
+            ::schedule, ::pauseLocal, { click }, ::handleGuest, ::editGuestQueue, ::acceptCatalogSong)
     }
     val groupState get() = group.status
     private val role get() = group.status.value.role
@@ -214,7 +215,10 @@ class PlaybackService : MediaSessionService() {
                 refreshCache()
             }
         } else scope.launch { refreshCache() }
-        scope.launch { settings.settings.collect { group.configure(it.autoDelete, it.maxGuests) } }
+        scope.launch { settings.settings.collect {
+            group.configure(it.autoDelete, it.maxGuests)
+            group.allowGuestControls(it.guestPlayback, it.guestQueue)
+        } }
         scope.launch {
             while (isActive) {
                 if (player.isPlaying || role != Role.SOLO) {
@@ -406,20 +410,35 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun move(from: Int, to: Int) {
+        if (role == Role.GUEST) {
+            val song = remoteQueue.getOrNull(from) ?: return
+            val target = remoteQueue.getOrNull(to) ?: return
+            if (song.id != target.id) group.requestEdit(QueueEdit.MOVE, song.id, target.id, after = to > from)
+            return
+        }
         if (!canEdit()) return
         queue = queue.move(from, to)
         if (!shuffle) originalQueue = queue
         publish()
     }
 
+    fun moveBetween(id: String, target: String, after: Boolean) {
+        if (role == Role.GUEST) group.requestEdit(QueueEdit.MOVE, id, target, after)
+        else editGuestQueue(QueueEdit.MOVE, id, target, after)
+    }
+
     fun remove(song: Song) {
+        if (role == Role.GUEST) {
+            group.requestEdit(QueueEdit.REMOVE, song.id)
+            return
+        }
         if (!canEdit()) return
+        val wasPlaying = player.playWhenReady
         val removeIndex = queue.indexOf(song)
         queue = queue.filterNot { it.id == song.id }
         originalQueue = originalQueue.filterNot { it.id == song.id }
         if (role == Role.HOST && group.activeTimeline?.id == song.id) group.stopPlayback()
         if (current?.id == song.id) {
-            val wasPlaying = player.playWhenReady
             current = null
             player.clearMediaItems()
             val replacement = removeIndex.coerceAtMost(queue.lastIndex)
@@ -693,16 +712,36 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun handleGuest(type: MessageType, id: String?, position: Long) {
-        when (type) {
-            MessageType.PLAY -> if (id == null) setPlaying(true)
-                else queue.find { it.id == id }?.let { playSong(it, MessageType.PLAY) }
-            MessageType.PAUSE -> setPlaying(false)
-            MessageType.SEEK -> seek(position)
-            MessageType.NEXT -> next()
-            MessageType.PREV -> previous()
-            else -> Unit
+    private fun editGuestQueue(edit: QueueEdit, id: String, target: String?, after: Boolean): Boolean {
+        val song = queue.find { it.id == id } ?: return false
+        if (edit == QueueEdit.REMOVE) {
+            remove(song)
+            return true
         }
+        if (target == id || queue.none { it.id == target }) return false
+        val reordered = queue.filterNot { it.id == id }.toMutableList()
+        val destination = reordered.indexOfFirst { it.id == target } + if (after) 1 else 0
+        reordered.add(destination, song)
+        if (reordered == queue) return false
+        queue = reordered
+        if (!shuffle) originalQueue = queue
+        publish()
+        return true
+    }
+
+    private fun handleGuest(type: MessageType, id: String?, position: Long): Boolean {
+        when (type) {
+            MessageType.PLAY -> if (id == null) {
+                if (queue.isEmpty()) return false
+                setPlaying(true)
+            } else playSong(queue.find { it.id == id } ?: return false, MessageType.PLAY)
+            MessageType.PAUSE -> { if (queue.isEmpty()) return false; setPlaying(false) }
+            MessageType.SEEK -> { if (current == null) return false; seek(position) }
+            MessageType.NEXT -> { if (nextIndex(index(), queue.size, repeat, false) == null) return false; next() }
+            MessageType.PREV -> { if (current == null) return false; previous() }
+            else -> return false
+        }
+        return true
     }
 
     private fun authoritativePosition(song: Song, time: Long = SystemClock.elapsedRealtimeNanos()): Long =
@@ -795,7 +834,6 @@ class PlaybackService : MediaSessionService() {
     fun endGroup() = group.end()
     fun renewInvite() = group.renew()
     fun sessionAddress(ip: String) = group.selectAddress(ip)
-    fun guestControls(allowed: Boolean) = group.allowGuestControls(allowed)
 
     fun calibration(enabled: Boolean) {
         if (role != Role.HOST) return

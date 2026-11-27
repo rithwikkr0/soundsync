@@ -1,6 +1,9 @@
 package com.rithwikkr0.soundsync.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,6 +40,8 @@ import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.playback.PlaybackState
 import com.rithwikkr0.soundsync.playback.RepeatMode
+import com.rithwikkr0.soundsync.session.GroupState
+import com.rithwikkr0.soundsync.session.Role
 import java.util.Locale
 
 @Composable
@@ -161,24 +166,30 @@ fun LibraryScreen(vm: SoundViewModel, mediaAllowed: Boolean, ask: () -> Unit, im
 }
 
 @Composable
-fun QueueScreen(vm: SoundViewModel, playback: PlaybackState) {
+fun QueueScreen(vm: SoundViewModel, playback: PlaybackState, group: GroupState) {
+    val guest = group.role == Role.GUEST
+    val editable = !guest || group.guestQueue
+    val list = rememberLazyListState()
+    var dragged by remember { mutableStateOf<String?>(null) }
+    var hovering by remember { mutableStateOf<String?>(null) }
     var clear by rememberSaveable { mutableStateOf(false) }
     if (clear) AlertDialog(onDismissRequest = { clear = false },
         title = { Text(stringResource(R.string.clear_queue)) },
         text = { Text(stringResource(R.string.clear_queue_copy)) },
         confirmButton = { TextButton({ vm.playback { clear() }; clear = false }) { Text(stringResource(R.string.clear)) } },
         dismissButton = { TextButton({ clear = false }) { Text(stringResource(R.string.cancel)) } })
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!editable) item { Text(stringResource(R.string.queue_controls_disabled)) }
         item { Hero(R.string.queue, R.string.queue_copy, Icons.AutoMirrored.Rounded.QueueMusic) }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(playback.shuffle, { vm.playback { shuffle() } },
-                    { Text(stringResource(R.string.shuffle)) }, leadingIcon = { Icon(Icons.Rounded.Shuffle, null) })
+                    { Text(stringResource(R.string.shuffle)) }, enabled = !guest, leadingIcon = { Icon(Icons.Rounded.Shuffle, null) })
                 FilterChip(playback.repeat != RepeatMode.OFF, { vm.playback { repeat() } },
-                    { Text(stringResource(playback.repeat.label())) })
+                    { Text(stringResource(playback.repeat.label())) }, enabled = !guest)
                 Spacer(Modifier.weight(1f))
-                TextButton({ clear = true }, enabled = playback.queue.isNotEmpty()) { Text(stringResource(R.string.clear)) }
+                TextButton({ clear = true }, enabled = !guest && playback.queue.isNotEmpty()) { Text(stringResource(R.string.clear)) }
             }
         }
         if (playback.queue.isEmpty()) item {
@@ -186,9 +197,46 @@ fun QueueScreen(vm: SoundViewModel, playback: PlaybackState) {
         }
         itemsIndexed(playback.queue, key = { _, song -> song.id }) { index, song ->
             var menu by remember { mutableStateOf(false) }
-            SongRow(song, playback.song?.id == song.id, { vm.playback { playAt(index) } }) {
+            SongRow(song, playback.song?.id == song.id || song.id == hovering,
+                { vm.playback { playAt(index) } }, enabled = editable) {
+                val reorderDescription = stringResource(R.string.drag_reorder, song.title)
+                Icon(Icons.Rounded.DragHandle, reorderDescription,
+                    Modifier.size(48.dp).padding(11.dp).pointerInput(song.id, editable) {
+                        if (!editable) return@pointerInput
+                        var y = 0f
+                        var target: String? = null
+                        var after = false
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                val row = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == song.id }
+                                y = (row?.let { it.offset + it.size / 2 } ?: 0).toFloat()
+                                dragged = song.id
+                                hovering = null
+                                target = null
+                            },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                y += amount.y
+                                val row = list.layoutInfo.visibleItemsInfo.firstOrNull {
+                                    it.key is String && it.key != dragged && y >= it.offset && y < it.offset + it.size
+                                }
+                                if (row != null) {
+                                    target = row.key as? String
+                                    after = row.index > index
+                                    hovering = target
+                                }
+                            },
+                            onDragCancel = { dragged = null; hovering = null },
+                            onDragEnd = {
+                                target?.let { vm.playback { moveBetween(song.id, it, after) } }
+                                dragged = null
+                                hovering = null
+                            },
+                        )
+                    }, tint = if (editable) MaterialTheme.colorScheme.onSurfaceVariant else
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
                 Box {
-                    IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.queue_actions)) }
+                    IconButton({ menu = true }, enabled = editable) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.queue_actions)) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.move_up)) },
                             onClick = { vm.playback { move(index, index - 1) }; menu = false }, enabled = index > 0)
@@ -204,9 +252,9 @@ fun QueueScreen(vm: SoundViewModel, playback: PlaybackState) {
 }
 
 @Composable
-private fun SongRow(song: Song, selected: Boolean, onClick: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+private fun SongRow(song: Song, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true, actions: @Composable RowScope.() -> Unit) {
     val color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(color).clickable(onClick = onClick)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(color).clickable(enabled = enabled, onClick = onClick)
         .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(song, Modifier.size(48.dp))
         Column(Modifier.weight(1f).padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -248,7 +296,7 @@ private fun WaveArt(modifier: Modifier) {
 }
 
 @Composable
-fun MiniPlayer(state: PlaybackState, open: () -> Unit, toggle: () -> Unit) {
+fun MiniPlayer(state: PlaybackState, open: () -> Unit, canControl: Boolean, toggle: () -> Unit) {
     val song = state.song ?: return
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = open)
         .padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
@@ -259,7 +307,7 @@ fun MiniPlayer(state: PlaybackState, open: () -> Unit, toggle: () -> Unit) {
             Text(song.artist.ifBlank { stringResource(R.string.unknown_artist) }, style = MaterialTheme.typography.bodySmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(toggle) {
+        IconButton(toggle, enabled = canControl) {
             Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 stringResource(if (state.playing) R.string.pause else R.string.play))
         }
@@ -267,7 +315,9 @@ fun MiniPlayer(state: PlaybackState, open: () -> Unit, toggle: () -> Unit) {
 }
 
 @Composable
-fun NowPlaying(vm: SoundViewModel, state: PlaybackState, back: () -> Unit, extra: @Composable () -> Unit = {}) {
+fun NowPlaying(vm: SoundViewModel, state: PlaybackState, group: GroupState, back: () -> Unit, extra: @Composable () -> Unit = {}) {
+    val guest = group.role == Role.GUEST
+    val canControl = !guest || group.guestPlayback
     var dragging by remember(state.song?.id) { mutableStateOf<Float?>(null) }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
         .verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -282,8 +332,9 @@ fun NowPlaying(vm: SoundViewModel, state: PlaybackState, back: () -> Unit, extra
             Text(it.artist.ifBlank { stringResource(R.string.unknown_artist) }, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (state.waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!canControl) Text(stringResource(R.string.playback_controls_disabled), style = MaterialTheme.typography.bodySmall)
         Slider(dragging ?: state.position.coerceIn(0, state.duration).toFloat(), { dragging = it },
-            Modifier.widthIn(max = 560.dp).fillMaxWidth(), enabled = state.duration > 0,
+            Modifier.widthIn(max = 560.dp).fillMaxWidth(), enabled = canControl && state.duration > 0,
             valueRange = 0f..state.duration.coerceAtLeast(1).toFloat(), onValueChangeFinished = {
                 dragging?.let { position -> vm.playback { seek(position.toLong()) } }
                 dragging = null
@@ -293,17 +344,17 @@ fun NowPlaying(vm: SoundViewModel, state: PlaybackState, back: () -> Unit, extra
             Text(duration(state.duration))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.playback { shuffle() } }) {
+            IconButton({ vm.playback { shuffle() } }, enabled = !guest) {
                 Icon(Icons.Rounded.Shuffle, stringResource(R.string.shuffle),
                     tint = if (state.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton({ vm.playback { previous() } }) { Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous)) }
-            FilledIconButton({ vm.playback { toggle() } }, Modifier.size(66.dp), enabled = state.queue.isNotEmpty()) {
+            IconButton({ vm.playback { previous() } }, enabled = canControl) { Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous)) }
+            FilledIconButton({ vm.playback { toggle() } }, Modifier.size(66.dp), enabled = state.queue.isNotEmpty() && (canControl || group.resume)) {
                 Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     stringResource(if (state.playing) R.string.pause else R.string.play), Modifier.size(32.dp))
             }
-            IconButton({ vm.playback { next() } }) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next)) }
-            IconButton({ vm.playback { repeat() } }) {
+            IconButton({ vm.playback { next() } }, enabled = canControl) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next)) }
+            IconButton({ vm.playback { repeat() } }, enabled = !guest) {
                 Icon(if (state.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     stringResource(state.repeat.label()), tint = if (state.repeat == RepeatMode.OFF)
                         MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
