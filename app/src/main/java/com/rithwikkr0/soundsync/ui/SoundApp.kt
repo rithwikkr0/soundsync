@@ -268,7 +268,23 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                         TogetherScreen(vm, group, { withNetwork("host") }, { withNetwork("scan") }, {
                             pasted = ""
                             navigate("manual")
-                        })
+                        }, calibration = { navigate("calibration") }) {
+                            if (group.waiting) {
+                                Text(stringResource(R.string.preparing_song), style = MaterialTheme.typography.titleMedium)
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (group.role == Role.HOST) OutlinedButton({ vm.playback { startWithoutWaiting() } }) {
+                                    Text(stringResource(R.string.start_without_waiting))
+                                }
+                            }
+                            if (group.resume) Button({ vm.playback { resumeListening() } }) {
+                                Text(stringResource(R.string.resume_listening))
+                            }
+                            if ((prefs.diagnostics || context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) &&
+                                group.connection == com.rithwikkr0.soundsync.session.Connection.CONNECTED
+                            ) TextButton({ navigate("diagnostics") }) {
+                                Text(stringResource(R.string.diagnostics))
+                            }
+                        }
                     }
                     composable("scan") { ScannerScreen({ nav.popBackStack() }, {
                         pasted = ""
@@ -278,7 +294,13 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                     composable(Destination.Settings.name) {
                         SettingsScreen(vm, prefs, audioAllowed) { requestAudio() }
                     }
-                    composable("playing") { NowPlaying(vm, player, { nav.popBackStack() }) }
+                    composable("playing") {
+                        NowPlaying(vm, player, { nav.popBackStack() }) {
+                            if (group.role != Role.SOLO) TimingControls(group.timingMs, quick = true) { vm.playback { nudge(it) } }
+                        }
+                    }
+                    composable("calibration") { CalibrationScreen(vm, group, { nav.popBackStack() }) }
+                    composable("diagnostics") { DiagnosticsScreen(group, { nav.popBackStack() }) }
                 }
             }
         }

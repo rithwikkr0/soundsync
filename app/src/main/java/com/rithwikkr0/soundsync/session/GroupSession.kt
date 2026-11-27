@@ -5,6 +5,11 @@ import android.os.SystemClock
 import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.playback.RepeatMode
+import com.rithwikkr0.soundsync.sync.CALIBRATION_ID
+import com.rithwikkr0.soundsync.sync.GuestEngine
+import com.rithwikkr0.soundsync.sync.HostEngine
+import com.rithwikkr0.soundsync.sync.Timeline
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +39,9 @@ data class Device(
     val issue: Int? = null,
 )
 
+data class CorrectionRecord(val event: Int, val argument: Long)
+data class SyncReading(val drift: Long? = null, val buffering: Boolean = false, val corrections: List<CorrectionRecord> = emptyList())
+
 data class GroupState(
     val role: Role = Role.SOLO,
     val connection: Connection = Connection.CONNECTED,
@@ -45,6 +53,9 @@ data class GroupState(
     val guestControls: Boolean = false,
     val waiting: Boolean = false,
     val resume: Boolean = false,
+    val calibrating: Boolean = false,
+    val timingMs: Int = 0,
+    val sync: SyncReading = SyncReading(),
     val error: Int? = null,
 )
 
@@ -54,11 +65,32 @@ internal class GroupSession(
     private val message: (Int) -> Unit,
     private val onRole: (Role) -> Unit,
     onGuestQueue: (List<Song>, Boolean, RepeatMode) -> Unit,
+    private val apply: (Timeline, Song, Long) -> Unit,
+    private val silence: () -> Unit,
+    private val click: () -> Song,
+    private val guestCommand: (MessageType, String?, Long) -> Unit,
 ) : Closeable {
     private val state = MutableStateFlow(GroupState())
     val status = state.asStateFlow()
-    private var host: LanHost? = null
+    @Volatile private var host: LanHost? = null
     private var client: ControlLink? = null
+    private var guestEngine = GuestEngine()
+    private var hostEngine = HostEngine()
+    private val estimator get() = guestEngine.clock
+    private val outstanding = linkedSetOf<Long>()
+    private var guestApplied: Long? = null
+    private var timeline: Timeline? = null
+    val activeTimeline get() = timeline
+    val offset get() = if (host != null) 0L else estimator.estimate?.offset ?: 0L
+    private var pending: PlaybackRequest? = null
+    private var queue = emptyList<Song>()
+    private var queueShuffle = false
+    private var queueRepeat = RepeatMode.OFF
+    private var timing = 0
+
+    private data class PlaybackRequest(
+        val type: MessageType, val song: Song, val position: Long, val playing: Boolean, val scheduledAt: Long?,
+    )
     private var connectionJob: Job? = null
     private var housekeeping: Job? = null
     private var invite: Invite? = null
@@ -71,8 +103,116 @@ internal class GroupSession(
         invite?.let { destination -> client?.let { destination to it } }
     }, ::updateTransfers, onGuestQueue, message)
 
-    fun updateQueue(queue: List<Song>, id: String?, shuffled: Boolean, mode: RepeatMode) =
-        transfers.update(queue, id, shuffled, mode)
+    fun updateQueue(queue: List<Song>, id: String?, shuffled: Boolean, mode: RepeatMode) {
+        if (host == null) return
+        this.queue = queue
+        queueShuffle = shuffled
+        queueRepeat = mode
+        transfers.update(queue, pending?.song?.id ?: timeline?.id?.takeUnless { it == CALIBRATION_ID } ?: id, shuffled, mode)
+    }
+
+    fun hostTransport(type: MessageType, song: Song, position: Long, playing: Boolean, scheduledAt: Long? = null) {
+        if (host == null) return
+        val request = PlaybackRequest(type, song, position.coerceAtLeast(0), playing, scheduledAt)
+        pending = request
+        if (song.id != CALIBRATION_ID) transfers.update(queue, song.id, queueShuffle, queueRepeat)
+        if (pending !== request) return
+        if (playing && song.id != CALIBRATION_ID && transfers.hasPending(song.id)) {
+            state.value = state.value.copy(waiting = true)
+        } else publishPending()
+    }
+
+    fun publishPending() {
+        val request = pending ?: return
+        pending = null
+        val value = hostEngine.schedule(request.song.id, request.position, request.playing, now(), request.scheduledAt)
+        timeline = value
+        state.value = state.value.copy(waiting = false, calibrating = value.id == CALIBRATION_ID && value.playing)
+        apply(value, request.song, 0)
+        host?.links?.forEach { it.send(value.frame(request.type)) }
+    }
+
+    fun stopPlayback() {
+        pending = null
+        timeline = null
+        state.value = state.value.copy(waiting = false, calibrating = false)
+        val stop = Frame(MessageType.STATE, JSONObject().put("stopped", true).put("seq", hostEngine.stop()))
+        host?.links?.forEach { it.send(stop) }
+        silence()
+    }
+
+    fun request(type: MessageType, id: String? = null, position: Long = 0) {
+        val link = client ?: return
+        if (!state.value.guestControls) {
+            message(R.string.controls_disabled)
+            return
+        }
+        link.send(Frame(type, JSONObject().put("request", true).put("id", id).put("position", position)))
+    }
+
+    fun timing(value: Int) {
+        timing = value
+        state.value = state.value.copy(timingMs = value)
+    }
+
+    fun interrupted() {
+        if (state.value.role != Role.GUEST) return
+        state.value = state.value.copy(resume = true)
+        silence()
+    }
+
+    fun resume() {
+        if (state.value.role != Role.GUEST) return
+        state.value = state.value.copy(resume = false)
+        guestApplied = null
+        applyGuest()
+    }
+
+    fun record(drift: Long?, buffering: Boolean, correction: CorrectionRecord?) {
+        if (state.value.role == Role.SOLO) return
+        val old = state.value.sync.corrections
+        state.value = state.value.copy(sync = SyncReading(drift, buffering,
+            correction?.let { (listOf(it) + old).take(16) } ?: old))
+        val accuracy = when {
+            drift == null || buffering -> Accuracy.SYNCING
+            abs(drift) >= 20 -> Accuracy.DRIFTING
+            else -> Accuracy.IN_SYNC
+        }
+        if (host != null) {
+            val row = devices["host"] ?: return
+            if (row.accuracy != accuracy) {
+                devices["host"] = row.copy(accuracy = accuracy)
+                broadcastDevices()
+            }
+        } else sendMeasurement(accuracy)
+    }
+
+    private fun sendMeasurement(accuracy: Accuracy) {
+        val value = estimator.estimate ?: return
+        client?.send(Frame(MessageType.DEVICE_UPDATE, JSONObject()
+            .put("rtt", value.rtt / 1e6).put("offset", value.offset / 1e6).put("accuracy", accuracy.name)))
+    }
+
+    fun trackPlaying(id: String) {
+        if (state.value.role == Role.GUEST && id != CALIBRATION_ID) transfers.guestPlaying(id)
+    }
+
+    private fun Timeline.frame(type: MessageType) = Frame(type, JSONObject().put("seq", sequence)
+        .put("id", id).put("position", position).put("at", atHost).put("playing", playing))
+
+    private fun applyGuest() {
+        val value = timeline ?: return
+        if (guestApplied == value.sequence || state.value.resume || state.value.connection != Connection.CONNECTED) return
+        val clock = estimator.estimate ?: return
+        val song = if (value.id == CALIBRATION_ID) click() else transfers.localSong(value.id)
+        if (song == null) {
+            state.value = state.value.copy(waiting = true)
+            return
+        }
+        state.value = state.value.copy(waiting = false, calibrating = value.id == CALIBRATION_ID && value.playing)
+        guestApplied = value.sequence
+        apply(value, song, clock.offset)
+    }
 
     fun cacheBytes() = transferStore.size()
 
@@ -84,7 +224,7 @@ internal class GroupSession(
 
     fun host(name: String, capacity: Int, autoDelete: Boolean) {
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
-        state.value = GroupState(role = Role.HOST, connection = Connection.JOINING)
+        state.value = GroupState(role = Role.HOST, connection = Connection.JOINING, timingMs = timing)
         transfers.configure(autoDelete)
         onRole(Role.HOST)
         connectionJob = scope.launch {
@@ -148,6 +288,7 @@ internal class GroupSession(
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
             devices[peer.id] = Device(peer.id, peer.name, Role.GUEST)
             transfers.newPeer(peer)
+            timeline?.let { peer.send(it.frame(MessageType.STATE)) }
             broadcastDevices()
         }
     }
@@ -160,8 +301,14 @@ internal class GroupSession(
                 val row = devices[peer.id] ?: return@launch
                 devices[peer.id] = row.copy(
                     rttMs = frame.body.optDouble("rtt").takeIf { it.isFinite() },
-                    offsetMs = frame.body.optDouble("offset").takeIf { it.isFinite() })
+                    offsetMs = frame.body.optDouble("offset").takeIf { it.isFinite() },
+                    accuracy = Accuracy.entries.find { it.name == frame.body.optString("accuracy") } ?: Accuracy.SYNCING)
                 broadcastDevices()
+            }
+            if (state.value.guestControls && frame.type in transportMessages && frame.body.optBoolean("request")) {
+                val id = frame.body.optString("id").ifBlank { null }
+                val position = frame.body.optLong("position", 0).coerceIn(0, 24 * 60 * 60 * 1_000L)
+                guestCommand(frame.type, id, position)
             }
         }
     }
@@ -176,12 +323,17 @@ internal class GroupSession(
     }
 
     private fun updateTransfers() {
-        if (host != null) broadcastDevices()
+        if (host != null) {
+            val request = pending
+            if (request != null && request.playing && !transfers.hasPending(request.song.id)) publishPending()
+            broadcastDevices()
+        }
         val source = client
         val local = transfers.guestStatus()
         if (source != null && local != null) state.value = state.value.copy(
             devices = state.value.devices.map { if (it.id == source.id) it.copy(progress = local.percent, issue = local.issue) else it }
         )
+        applyGuest()
     }
 
     private fun broadcastDevices() {
@@ -209,7 +361,7 @@ internal class GroupSession(
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
         invite = destination
         nickname = name
-        state.value = GroupState(role = Role.GUEST, connection = Connection.JOINING)
+        state.value = GroupState(role = Role.GUEST, connection = Connection.JOINING, timingMs = timing)
         transfers.configure(autoDelete)
         onRole(Role.GUEST)
         val guestId = InviteKeys.randomToken()
@@ -230,9 +382,14 @@ internal class GroupSession(
                     }
                 })
                 housekeeping = scope.launch {
+                    repeat(12) {
+                        if (!link.live) return@launch
+                        ping(link)
+                        delay(65)
+                    }
                     while (link.live) {
-                        link.send(Frame(MessageType.PING, JSONObject().put("client", now())))
                         delay(3_000)
+                        ping(link)
                     }
                 }
             } catch (cancel: CancellationException) {
@@ -249,6 +406,13 @@ internal class GroupSession(
         }
     }
 
+    private fun ping(link: ControlLink) {
+        val now = now()
+        outstanding.add(now)
+        while (outstanding.size > 24) outstanding.remove(outstanding.first())
+        link.send(Frame(MessageType.PING, JSONObject().put("client", now)))
+    }
+
     private fun guestReceived(frame: Frame, received: Long) {
         when (frame.type) {
             MessageType.BYE -> end(R.string.session_ended)
@@ -256,11 +420,12 @@ internal class GroupSession(
                 val sent = frame.body.optLong("client")
                 val hostReceived = frame.body.optLong("received")
                 val hostSent = frame.body.optLong("sent")
-                val delay = (received - sent) - (hostSent - hostReceived)
-                if (sent > 0 && delay >= 0) {
-                    val offset = ((hostReceived - sent).toDouble() + (hostSent - received)) / 2
-                    client?.send(Frame(MessageType.DEVICE_UPDATE, JSONObject()
-                        .put("rtt", delay / 1e6).put("offset", offset / 1e6)))
+                if (outstanding.remove(sent)) {
+                    val first = estimator.estimate == null
+                    if (estimator.sample(sent, hostReceived, hostSent, received) != null) {
+                        if (first) sendMeasurement(Accuracy.SYNCING)
+                        applyGuest()
+                    }
                 }
             }
             MessageType.QUEUE_UPDATE -> transfers.readCatalog(frame.body)
@@ -284,8 +449,28 @@ internal class GroupSession(
                 }
                 state.value = state.value.copy(devices = list, guestControls = frame.body.optBoolean("controls"))
             }
+            in transportMessages, MessageType.STATE -> receiveTimeline(frame.body)
             else -> Unit
         }
+    }
+
+    private fun receiveTimeline(body: JSONObject) {
+        val seq = body.optLong("seq", -1L)
+        if (body.optBoolean("stopped")) {
+            if (!guestEngine.accept(seq)) return
+            timeline = null
+            guestApplied = null
+            state.value = state.value.copy(waiting = false, calibrating = false)
+            silence()
+            return
+        }
+        val id = body.optString("id")
+        val position = body.optLong("position", -1L)
+        val time = body.optLong("at", -1L)
+        if (id.isBlank() || id.length > 80 || position < 0 || time < 0) return
+        if (!guestEngine.accept(seq)) return
+        timeline = Timeline(seq, id, position, time, body.optBoolean("playing"))
+        applyGuest()
     }
 
     fun end(error: Int? = null) {
@@ -303,12 +488,24 @@ internal class GroupSession(
         addresses = emptyList()
         advertised = null
         devices.clear()
-        state.value = GroupState(error = error)
+        state.value = GroupState(error = error, timingMs = timing)
+        pending = null
+        timeline = null
+        guestApplied = null
+        guestEngine = GuestEngine()
+        hostEngine = HostEngine()
+        outstanding.clear()
+        queue = emptyList()
+        if (guestRole) silence()
         transfers.stop(guestRole)
         onRole(Role.SOLO)
         error?.let(message)
     }
 
     override fun close() = end()
+
+    private companion object {
+        val transportMessages = setOf(MessageType.PLAY, MessageType.PAUSE, MessageType.SEEK, MessageType.NEXT, MessageType.PREV)
+    }
 }
 

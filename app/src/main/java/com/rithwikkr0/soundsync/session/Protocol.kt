@@ -25,7 +25,7 @@ enum class MessageType {
 data class Frame(val type: MessageType, val body: JSONObject = JSONObject())
 
 object ProtocolCodec {
-    private const val MAX_FRAME = 256 * 1024
+    private const val MAX_FRAME = 512 * 1024
     const val CONTROL = 0x53534331
     const val DATA = 0x53534431
 

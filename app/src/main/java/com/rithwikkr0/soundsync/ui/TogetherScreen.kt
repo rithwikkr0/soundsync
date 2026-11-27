@@ -109,7 +109,16 @@ fun TogetherScreen(
             if (!host && group.connection == Connection.CONNECTED) item {
                 Text(stringResource(R.string.guest_connected), style = MaterialTheme.typography.titleLarge)
             }
-            item { sessionExtras() }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (group.connection == Connection.CONNECTED) {
+                        OutlinedButton(calibration, Modifier.heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.adjust_timing))
+                        }
+                    }
+                    sessionExtras()
+                }
+            }
             if (group.devices.isNotEmpty()) item {
                 Text(stringResource(R.string.listening_devices), style = MaterialTheme.typography.titleLarge)
             }
