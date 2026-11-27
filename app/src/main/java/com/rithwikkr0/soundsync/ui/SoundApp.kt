@@ -92,6 +92,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     val player by vm.player.collectAsStateWithLifecycle()
     val group by vm.group.collectAsStateWithLifecycle()
     val external by vm.incomingInvite.collectAsStateWithLifecycle()
+    val openTogether by vm.showTogether.collectAsStateWithLifecycle()
     var pasted by rememberSaveable { mutableStateOf("") }
     var askedNetwork by rememberSaveable { mutableStateOf(false) }
     var pendingNetwork by rememberSaveable { mutableStateOf<String?>(null) }
@@ -144,7 +145,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                         }
                     }
                 }
-                Button({ vm.saveSettings(prefs.copy(onboarded = true)) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Button({ vm.saveSettings { it.copy(onboarded = true) } }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.continue_app))
                 }
             }
@@ -209,6 +210,10 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                 withNetwork("manual:${invite.host}:${invite.port}:${invite.credential}")
             }
         } else withNetwork(invite.uri)
+    }
+
+    LaunchedEffect(openTogether) {
+        if (openTogether) { vm.consumeTogether(); showTogether() }
     }
 
     LaunchedEffect(external) {
@@ -292,7 +297,14 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                     }, ::join) }
                     composable("manual") { ManualJoin(pasted, { nav.popBackStack() }, ::join) }
                     composable(Destination.Settings.name) {
-                        SettingsScreen(vm, prefs, audioAllowed) { requestAudio() }
+                        SettingsScreen(vm, prefs, group.role, audioAllowed, audioRequested && !context.rationale(audioPermission),
+                            { requestAudio() }, notifications, notificationsRequested && !context.rationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                            if (notificationsRequested && !context.rationale(Manifest.permission.POST_NOTIFICATIONS)) context.openSettings()
+                            else {
+                                notificationsRequested = true
+                                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
                     }
                     composable("playing") {
                         NowPlaying(vm, player, { nav.popBackStack() }) {
@@ -333,21 +345,8 @@ fun PermissionCard(title: Int, text: Int, allowed: Boolean, settings: Boolean, o
 }
 
 @Composable
-private fun SettingsScreen(vm: SoundViewModel, prefs: Settings, allowed: Boolean, ask: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineMedium)
-        SettingToggle(R.string.light_theme, prefs.light) { vm.saveSettings(prefs.copy(light = it)) }
-        if (Build.VERSION.SDK_INT >= 31) {
-            SettingToggle(R.string.dynamic_colors, prefs.dynamic) { vm.saveSettings(prefs.copy(dynamic = it)) }
-        }
-        PermissionCard(R.string.audio_permission, R.string.audio_permission_description, allowed, false, ask)
-    }
-}
-
-@Composable
 fun SettingToggle(title: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { onChange(!checked) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = androidx.compose.ui.semantics.Role.Switch) { onChange(!checked) }
         .background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)

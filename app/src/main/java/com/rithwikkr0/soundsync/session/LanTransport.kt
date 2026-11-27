@@ -84,7 +84,7 @@ internal class LanHost(
     val nickname: String,
     private val now: () -> Long,
     private val connected: (ControlLink) -> Unit,
-    private val received: (ControlLink, Frame, Long) -> Unit,
+    private val received: (ControlLink, Frame) -> Unit,
     private val disconnected: (ControlLink) -> Unit,
     private val data: (Wire) -> Unit,
 ) : Closeable {
@@ -174,7 +174,7 @@ internal class LanHost(
                         } else if (frame.type == MessageType.BYE) {
                             remove(accepted, voluntary = true)
                             accepted.close()
-                        } else received(accepted, frame, receivedAt)
+                        } else received(accepted, frame)
                     }, { remove(accepted, voluntary = false) })
                 }
             }
@@ -236,10 +236,10 @@ internal class LanHost(
     }
 }
 
-internal suspend fun joinHost(invite: Invite, id: String, nickname: String, remoteKey: String? = null): ControlLink =
-    withContext(Dispatchers.IO) {
-        val socket = Socket()
-        try {
+internal suspend fun joinHost(invite: Invite, id: String, nickname: String, remoteKey: String? = null): ControlLink {
+    val socket = Socket()
+    try {
+        return withContext(Dispatchers.IO) {
             socket.connect(InetSocketAddress(invite.address(), invite.port), HANDSHAKE_TIMEOUT)
             socket.soTimeout = HANDSHAKE_TIMEOUT
             socket.tcpNoDelay = true
@@ -253,9 +253,10 @@ internal suspend fun joinHost(invite: Invite, id: String, nickname: String, remo
             val key = frame.body.optString("key")
             if (key.length != 32) throw IOException("Invalid reconnect key")
             ControlLink(wire, id, frame.body.optString("name", invite.name).take(40), key)
-        } catch (error: Throwable) {
-            socket.close()
-            throw error
         }
+    } catch (error: Throwable) {
+        runCatching { socket.close() }
+        throw error
     }
+}
 

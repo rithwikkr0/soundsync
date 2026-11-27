@@ -85,7 +85,8 @@ fun ScannerScreen(back: () -> Unit, manual: () -> Unit, join: (Invite) -> Unit) 
                     Size(edge, edge), CornerRadius(24.dp.toPx()), style = Stroke(3.dp.toPx()))
             }
         }
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
+        val controls = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)
+        Column(if (allowed && cameraExists) controls else controls.verticalScroll(rememberScrollState())) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalIconButton(back) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back))
@@ -99,7 +100,7 @@ fun ScannerScreen(back: () -> Unit, manual: () -> Unit, join: (Invite) -> Unit) 
                         stringResource(if (torch) R.string.torch_off else R.string.torch_on))
                 }
             }
-            Spacer(Modifier.weight(1f))
+            if (allowed && cameraExists) Spacer(Modifier.weight(1f)) else Spacer(Modifier.height(18.dp))
             Surface(shape = MaterialTheme.shapes.large, tonalElevation = 5.dp) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }

@@ -1,18 +1,29 @@
 package com.rithwikkr0.soundsync.playback
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioFocusRequest
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
@@ -21,6 +32,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -39,6 +51,7 @@ import com.rithwikkr0.soundsync.sync.CALIBRATION_ID
 import com.rithwikkr0.soundsync.sync.Correction
 import com.rithwikkr0.soundsync.sync.DriftController
 import com.rithwikkr0.soundsync.sync.MILLIS
+import com.rithwikkr0.soundsync.sync.PLAY_LEAD
 import com.rithwikkr0.soundsync.sync.PlaybackDeadline
 import com.rithwikkr0.soundsync.sync.Timeline
 import com.rithwikkr0.soundsync.sync.calibrationSong
@@ -55,6 +68,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 data class PlaybackState(
@@ -81,6 +95,30 @@ class PlaybackService : MediaSessionService() {
     private val deadline = PlaybackDeadline()
     private val drift = DriftController()
     private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val network by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val resources by lazy { SessionResources(this) }
+    private val journal by lazy { PlaybackJournal(this) }
+    private val cache = MutableStateFlow(0L)
+    val cacheState = cache.asStateFlow()
+    private var cacheAt = 0L
+    private var journalAt = 0L
+    private var foreground = false
+    private var resumingAfterFocus = false
+    private var hasFocus = false
+    private var focusRequested = false
+    private val focusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(::focusChanged, Handler(Looper.getMainLooper()))
+            .build()
+    }
+    private val networkChanges = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { scope.launch { group.networkChanged() } }
+        override fun onLost(network: Network) { scope.launch { group.networkChanged() } }
+    }
     private val settings by lazy { SettingsStore(applicationContext) }
     private val click by lazy { calibrationSong(this) }
     private val group by lazy {
@@ -97,6 +135,7 @@ class PlaybackService : MediaSessionService() {
     private var timingDevice = "manual"
     private var timingJob: Job? = null
     private var calibrationReturn: Timeline? = null
+    private var journalQueue = emptyList<Song>()
     private var originalQueue = emptyList<Song>()
     private var queue = emptyList<Song>()
     private var shuffle = false
@@ -123,7 +162,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         player = ExoPlayer.Builder(this).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
             setHandleAudioBecomingNoisy(true)
             setPauseAtEndOfMediaItems(true)
             setPreloadConfiguration(ExoPlayer.PreloadConfiguration(4_000_000))
@@ -140,13 +179,7 @@ class PlaybackService : MediaSessionService() {
                             Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
                             Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
                         )
-                    ) interrupted()
-                }
-
-                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-                    if (role == Role.GUEST && playbackSuppressionReason ==
-                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
-                    ) group.interrupted()
+                    ) interrupted(transient = false)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -160,8 +193,27 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         session = MediaSession.Builder(this, mediaCommands).setSessionActivity(activity).build()
+        addSession(session)
         audio.registerAudioDeviceCallback(deviceChanges, Handler(Looper.getMainLooper()))
+        network.registerNetworkCallback(NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), networkChanges)
         refreshTiming()
+
+        val recovery = journal.read()
+        queue = recovery.queue
+        originalQueue = queue
+        repeat = recovery.repeat
+        queue.getOrNull(recovery.index)?.let { load(it, recovery.position, false) }
+        if (journal.interruptedRole().isNotEmpty()) {
+            val guestInterrupted = journal.interruptedRole() == Role.GUEST.name
+            journal.session("")
+            group.priorSessionEnded()
+            scope.launch {
+                if (guestInterrupted && settings.settings.first().autoDelete) group.clearCache()
+                refreshCache()
+            }
+        } else scope.launch { refreshCache() }
+        scope.launch { settings.settings.collect { group.configure(it.autoDelete, it.maxGuests) } }
         scope.launch {
             while (isActive) {
                 if (player.isPlaying || role != Role.SOLO) {
@@ -170,6 +222,14 @@ class PlaybackService : MediaSessionService() {
                     if (now - correctionAt >= 1_000 * MILLIS) {
                         correctionAt = now
                         correctDrift(now)
+                    }
+                    if (now - journalAt >= 5_000 * MILLIS && role != Role.GUEST) {
+                        journalAt = now
+                        saveQueue()
+                    }
+                    if (now - cacheAt >= 5_000 * MILLIS) {
+                        cacheAt = now
+                        refreshCache()
                     }
                     publish()
                 }
@@ -180,11 +240,139 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = when (intent?.action) {
+        ACTION_KEEP_GROUP -> {
+            showGroupNotification()
+            if (role == Role.SOLO && !player.playWhenReady) stopGroupForeground()
+            else if (player.mediaItemCount > 0) super.onUpdateNotification(session, true)
+            START_NOT_STICKY
+        }
+        ACTION_END_GROUP -> {
+            group.end()
+            START_NOT_STICKY
+        }
+        else -> super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForeground: Boolean) {
+        if (role != Role.SOLO && foreground) {
+            if (player.mediaItemCount == 0) showGroupNotification()
+            else super.onUpdateNotification(session, true)
+        } else super.onUpdateNotification(session, startInForeground)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (role == Role.SOLO) super.onTaskRemoved(rootIntent)
+    }
+
+    private fun startGroupForeground() {
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, PlaybackService::class.java).setAction(ACTION_KEEP_GROUP))
+        } catch (_: IllegalStateException) {
+            messages.tryEmit(R.string.background_unavailable)
+        }
+    }
+
+    private fun stopGroupForeground() {
+        if (!foreground) return
+        foreground = false
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun showGroupNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(NOTIFICATION_CHANNEL,
+            getString(R.string.session_notification_channel), NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 4,
+            Intent(this, MainActivity::class.java).setAction(MainActivity.OPEN_TOGETHER),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val end = PendingIntent.getService(this, 5,
+            Intent(this, PlaybackService::class.java).setAction(ACTION_END_GROUP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val detail = if (role == Role.HOST) R.string.host_notification else R.string.guest_notification
+        val notification = Notification.Builder(this, NOTIFICATION_CHANNEL)
+            .setSmallIcon(R.drawable.ic_sound).setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(detail)).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_sound),
+                getString(if (role == Role.HOST) R.string.end_session else R.string.leave_session), end).build())
+            .build()
+        ServiceCompat.startForeground(this, DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        foreground = true
+    }
+
+    private fun saveQueue() {
+        if (role == Role.GUEST) return
+        val index = index()
+        val position = if (index < 0) 0L else player.currentPosition.coerceAtLeast(0)
+        journal.save(PlaybackJournal.QueueRecovery(queue, index, position, repeat))
+    }
+
+    suspend fun refreshCache() { cache.value = withContext(Dispatchers.IO) { group.cacheBytes() } }
+
+    fun clearCache() {
+        scope.launch {
+            if (!group.clearCache()) messages.tryEmit(R.string.cache_in_use)
+            refreshCache()
+        }
+    }
+
+    private fun acquireFocus(): Boolean {
+        if (hasFocus) return true
+        val result = audio.requestAudioFocus(focusRequest)
+        focusRequested = result != AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return hasFocus
+    }
+
+    private fun releaseFocus() {
+        if (focusRequested) audio.abandonAudioFocusRequest(focusRequest)
+        focusRequested = false
+        hasFocus = false
+    }
+
+    private fun focusChanged(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasFocus = true
+                val resume = resumingAfterFocus
+                resumingAfterFocus = false
+                if (resume) setPlaying(true)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                hasFocus = false
+                interrupted(transient = true)
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> interrupted(transient = false)
+        }
+    }
+
+    private fun updatePlayerPlaying(playing: Boolean) {
+        if (!playing) {
+            player.pause()
+            if (!resumingAfterFocus) releaseFocus()
+        } else if (acquireFocus()) player.play()
+        else {
+            player.pause()
+            if (role == Role.GUEST) group.interrupted()
+            else {
+                messages.tryEmit(R.string.audio_focus_unavailable)
+                if (role == Role.HOST && group.activeTimeline?.playing == true) setPlaying(false)
+            }
+        }
+    }
+
     override fun onDestroy() {
         audio.unregisterAudioDeviceCallback(deviceChanges)
+        network.unregisterNetworkCallback(networkChanges)
+        saveQueue()
+        resources.release()
+        releaseFocus()
         group.close()
         deadline.close()
         scope.cancel()
+        removeSession(session)
         session.release()
         player.release()
         super.onDestroy()
@@ -199,6 +387,10 @@ class PlaybackService : MediaSessionService() {
             player.currentPosition.coerceAtLeast(0), player.duration.takeIf { it > 0 } ?: current?.durationMs ?: 0,
             player.volume, if (guest) remoteShuffle else shuffle, if (guest) remoteRepeat else repeat)
         group.updateQueue(queue, current?.id, shuffle, repeat)
+        if (!guest && queue != journalQueue) {
+            journalQueue = queue
+            saveQueue()
+        }
     }
 
     fun add(songs: List<Song>, playNow: Boolean = false) {
@@ -259,6 +451,7 @@ class PlaybackService : MediaSessionService() {
     fun repeat() {
         if (!canEdit()) return
         repeat = repeat.next()
+        saveQueue()
         publish()
     }
 
@@ -283,7 +476,8 @@ class PlaybackService : MediaSessionService() {
         current = song
         player.setMediaItem(song.mediaItem(), position)
         player.prepare()
-        player.playWhenReady = playing
+        updatePlayerPlaying(playing)
+        if (!scheduled) saveQueue()
         publish()
     }
 
@@ -314,17 +508,18 @@ class PlaybackService : MediaSessionService() {
                     player.seekTo(1, plan.position)
                     player.removeMediaItem(0)
                     player.prepare()
-                    player.playWhenReady = value.playing
+                    updatePlayerPlaying(value.playing)
                 } else load(song, plan.position, value.playing)
             } else {
                 if (abs(player.currentPosition - plan.position) > 16 || player.playbackState == Player.STATE_ENDED) {
                     player.seekTo(plan.position)
                 }
                 player.prepare()
-                player.playWhenReady = value.playing
+                updatePlayerPlaying(value.playing)
             }
             anchor = value
-            if (value.playing) group.trackPlaying(song.id)
+            saveQueue()
+            if (value.playing && player.playWhenReady) group.trackPlaying(song.id)
             publish()
         }
         publish()
@@ -361,7 +556,7 @@ class PlaybackService : MediaSessionService() {
                         }
                     }
                 }
-            Role.SOLO -> nextIndex(index(), queue.size, repeat, automatic = true)?.let(::playAt)
+            Role.SOLO -> nextIndex(index(), queue.size, repeat, automatic = true)?.let(::playAt) ?: releaseFocus()
         }
     }
 
@@ -404,6 +599,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun setPlaying(playing: Boolean) {
+        if (!playing && role == Role.HOST && group.abortWaiting()) upcoming = null
         if (role == Role.GUEST) {
             group.request(if (playing) MessageType.PLAY else MessageType.PAUSE)
             return
@@ -415,13 +611,20 @@ class PlaybackService : MediaSessionService() {
         val song = current ?: return
         val ended = player.playbackState == Player.STATE_ENDED
         if (role == Role.HOST) {
-            val pos = if (ended && playing) 0L else authoritativePosition(song)
-            playSong(song, if (playing) MessageType.PLAY else MessageType.PAUSE, pos, playing)
-        } else if (!playing) player.pause()
-        else {
-            if (ended) player.seekTo(0)
-            player.prepare()
-            player.play()
+            if (playing) {
+                val pos = if (ended) 0L else authoritativePosition(song)
+                playSong(song, MessageType.PLAY, pos)
+            } else {
+                val target = SystemClock.elapsedRealtimeNanos() + PLAY_LEAD
+                group.hostTransport(MessageType.PAUSE, song, authoritativePosition(song, target), false, target)
+            }
+        } else {
+            if (playing) {
+                if (ended) player.seekTo(0)
+                player.prepare()
+            }
+            updatePlayerPlaying(playing)
+            saveQueue()
         }
     }
 
@@ -460,8 +663,9 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun authoritativePosition(song: Song): Long = group.activeTimeline?.takeIf { it.id == song.id }
-        ?.positionAt(SystemClock.elapsedRealtimeNanos(), 0, 0)?.coerceAtMost(state.value.duration)
+    private fun authoritativePosition(song: Song, time: Long = SystemClock.elapsedRealtimeNanos()): Long =
+        group.activeTimeline?.takeIf { it.id == song.id }
+            ?.positionAt(time, 0, 0)?.coerceAtMost(state.value.duration)
         ?: player.currentPosition.coerceAtLeast(0)
 
     private fun pauseLocal() {
@@ -474,11 +678,22 @@ class PlaybackService : MediaSessionService() {
         player.pause()
     }
 
-    private fun interrupted() {
+    private fun interrupted(transient: Boolean) {
+        val resume = player.playWhenReady || player.isPlaying || group.activeTimeline?.playing == true
+        val song = current
+        val position = if (song == null) 0L else authoritativePosition(song)
+        resumingAfterFocus = transient && role != Role.GUEST && resume
+        if (!transient) releaseFocus()
         when (role) {
-            Role.GUEST -> group.interrupted()
-            Role.HOST -> if (group.activeTimeline?.playing == true) setPlaying(false)
-            Role.SOLO -> Unit
+            Role.GUEST -> {
+                group.interrupted()
+                releaseFocus()
+            }
+            Role.HOST -> {
+                pauseLocal()
+                if (resume && song != null) group.hostTransport(MessageType.PAUSE, song, position, false)
+            }
+            Role.SOLO -> pauseLocal()
         }
     }
 
@@ -504,6 +719,19 @@ class PlaybackService : MediaSessionService() {
                 player.clearMediaItems()
             }
             calibrationReturn = null
+        }
+        if (previousRole != role) {
+            journal.session(if (role == Role.SOLO) "" else role.name)
+            if (role == Role.SOLO) {
+                resources.release()
+                resumingAfterFocus = false
+                releaseFocus()
+                stopGroupForeground()
+                scope.launch { refreshCache() }
+            } else {
+                resources.acquire()
+                startGroupForeground()
+            }
         }
         previousRole = role
         publish()
@@ -604,6 +832,9 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val ACTION_LOCAL = "com.rithwikkr0.soundsync.BIND_LOCAL"
+        private const val ACTION_KEEP_GROUP = "com.rithwikkr0.soundsync.KEEP_GROUP"
+        private const val ACTION_END_GROUP = "com.rithwikkr0.soundsync.END_GROUP"
+        private const val NOTIFICATION_CHANNEL = "soundsync_group"
     }
 }
 

@@ -47,6 +47,10 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, PlaybackState())
     val group = service.flatMapLatest { it?.groupState ?: flowOf(GroupState()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, GroupState())
+    val cache = service.flatMapLatest { it?.cacheState ?: flowOf(0L) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
+    private val together = MutableStateFlow(false)
+    val showTogether = together.asStateFlow()
     private val invite = MutableStateFlow<String?>(null)
     val incomingInvite = invite.asStateFlow()
     val messages = MutableSharedFlow<Pair<Int, List<Any>>>(extraBufferCapacity = 12)
@@ -67,6 +71,8 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun openTogether() { together.value = true }
+    fun consumeTogether() { together.value = false }
     fun openInvite(raw: String) { invite.value = raw }
     fun consumeInvite() { invite.value = null }
 
@@ -101,8 +107,8 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
         loading.value = false
     }
 
-    fun saveSettings(value: Settings) {
-        viewModelScope.launch { store.update(value) }
+    fun saveSettings(update: (Settings) -> Settings) {
+        viewModelScope.launch { store.update(update) }
     }
 
     fun playback(action: PlaybackService.() -> Unit) {

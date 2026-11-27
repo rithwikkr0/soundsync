@@ -36,14 +36,13 @@ internal class GroupTransfer(
     private var lastPlaying: String? = null
     private var autoDelete = true
     private val offered = ConcurrentHashMap<String, Pair<Offer, File>>()
-    private val failedStaging = mutableSetOf<String>()
     private val offeredByPeer = ConcurrentHashMap<String, Set<String>>()
     private val peerStatuses = mutableMapOf<String, MutableMap<String, TransferStatus>>()
     private var sourceJob: Job? = null
     private var sourceCleanup: Job? = null
     private var guestQueue = emptyList<Song>()
     private var guestOffers = linkedMapOf<String, Offer>()
-    private val downloaded = mutableMapOf<String, Song>()
+    private val downloaded = mutableMapOf<String, Pair<String, Song>>()
     private val failed = mutableSetOf<String>()
     private var downloadJob: Job? = null
     private var cacheCleanup: Job? = null
@@ -64,7 +63,6 @@ internal class GroupTransfer(
         sourceJob?.cancel()
         sourceCleanup?.cancel()
         offered.keys.retainAll(window.toSet())
-        failedStaging.clear()
         peerStatuses.values.forEach { it.keys.retainAll(window.toSet()) }
         host()?.links?.forEach { sendCatalog(it) }
         sourceJob = scope.launch {
@@ -76,7 +74,6 @@ internal class GroupTransfer(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (failure: Exception) {
-                    failedStaging.add(id)
                     if (id == focus) report(if (failure is StorageLow) R.string.storage_low else R.string.source_unreadable)
                     changed()
                     continue
@@ -157,7 +154,7 @@ internal class GroupTransfer(
             peers.any { peerStatuses[it.id]?.get(id)?.ready != true })
     }
 
-    fun localSong(id: String) = downloaded[id]
+    fun localSong(id: String) = downloaded[id]?.second
 
     fun guestStatus(): TransferStatus? = guestStatus
 
@@ -179,8 +176,8 @@ internal class GroupTransfer(
 
     fun receiveOffer(offer: Offer) {
         if (offer.song.id !in window) return
-        val old = guestOffers.put(offer.song.id, offer)
-        if (old?.hash != null && old.hash != offer.hash) downloaded.remove(offer.song.id)
+        guestOffers[offer.song.id] = offer
+        if (downloaded[offer.song.id]?.first != offer.hash) downloaded.remove(offer.song.id)
         failed.remove(offer.song.id)
         if (downloaded.containsKey(offer.song.id)) {
             sendStatus(offer, 100, "ready")
@@ -207,7 +204,7 @@ internal class GroupTransfer(
                         }
                     }
                     if (guest()?.second !== link) break
-                    downloaded[id] = song
+                    downloaded[id] = offer.hash to song
                     sendStatus(offer, 100, "ready")
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -242,7 +239,7 @@ internal class GroupTransfer(
         if (!autoDelete) return
         val keepIds = window.toSet() + setOfNotNull(id, previous)
         val keepHashes = keepIds.mapNotNull { key ->
-            downloaded[key]?.uri?.substringAfterLast('/')?.substringBeforeLast(".audio")
+            downloaded[key]?.first
         }.toSet()
         downloaded.keys.retainAll(keepIds)
         cacheCleanup?.cancel()
@@ -250,6 +247,14 @@ internal class GroupTransfer(
             delay(150)
             storage.prune(keepHashes)
         }
+    }
+
+    fun guestDisconnected() {
+        downloadJob?.cancel()
+        downloadJob = null
+        guestDownloadId = null
+        guestStatus = null
+        failed.clear()
     }
 
     fun stop(clearingGuest: Boolean) {
@@ -264,11 +269,16 @@ internal class GroupTransfer(
         hostQueue = emptyList()
         guestQueue = emptyList()
         offerReset()
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val delete = clearingGuest && autoDelete
+        scope.launch {
             oldSource?.join()
             oldDownload?.join()
-            storage.pruneSources(emptySet())
-            if (clearingGuest && autoDelete) storage.prune(emptySet())
+            if (host() == null && guest() == null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    storage.pruneSources(emptySet())
+                    if (delete) storage.prune(emptySet())
+                }
+            }
         }
     }
 
@@ -283,7 +293,6 @@ internal class GroupTransfer(
         lastPlaying = null
         guestStatus = null
         guestDownloadId = null
-        failedStaging.clear()
         failed.clear()
     }
 

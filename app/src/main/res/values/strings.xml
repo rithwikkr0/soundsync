@@ -148,4 +148,25 @@
     <string name="no_corrections">No corrections recorded.</string>
     <string name="correction_speed">Playback speed adjustment %1$+d basis points</string>
     <string name="correction_seek">Corrective seek %1$+d ms</string>
+    <string name="reconnect_timed_out">Could not reconnect to the host. Check Wi-Fi or ask for a new invite.</string>
+    <string name="session_process_ended">Your previous session ended when Android restarted SoundSync. Start or join a new session here.</string>
+    <string name="background_unavailable">Android could not start background session playback. Keep SoundSync open.</string>
+    <string name="session_notification_channel">Nearby sessions</string>
+    <string name="host_notification">Hosting a nearby listening session</string>
+    <string name="guest_notification">Listening with a nearby host</string>
+    <string name="cache_in_use">End or leave the session before clearing downloaded audio.</string>
+    <string name="audio_focus_unavailable">Another app is using audio. Try playing again when it finishes.</string>
+    <string name="nickname">Nickname</string>
+    <string name="nickname_copy">Other phones see this name in a session.</string>
+    <string name="save_nickname">Save name</string>
+    <string name="guest_limit">Guest limit</string>
+    <string name="guest_limit_count">%1$d guests</string>
+    <string name="auto_delete">Delete transferred songs automatically</string>
+    <string name="cache_heading">Downloaded audio</string>
+    <string name="cache_amount">%1$s stored on this phone</string>
+    <string name="clear_cache">Clear downloaded audio</string>
+    <string name="clear_cache_copy">This removes verified audio received from other hosts.</string>
+    <string name="background_help">Keep listening in the background</string>
+    <string name="background_help_copy">On vivo, Xiaomi, Oppo, and similar phones, open SoundSync’s app settings and allow background activity. Enable Auto-start if your phone offers it.</string>
+    <string name="session_help_settings">Open app settings</string>
 </resources>

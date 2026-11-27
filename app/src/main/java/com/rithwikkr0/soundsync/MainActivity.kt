@@ -29,7 +29,11 @@ class MainActivity : ComponentActivity() {
     private fun acceptInvite(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) {
             model.openInvite(intent.dataString.orEmpty().take(800))
-        }
+        } else if (intent.action == OPEN_TOGETHER) model.openTogether()
+    }
+
+    companion object {
+        const val OPEN_TOGETHER = "com.rithwikkr0.soundsync.OPEN_TOGETHER"
     }
 }
 

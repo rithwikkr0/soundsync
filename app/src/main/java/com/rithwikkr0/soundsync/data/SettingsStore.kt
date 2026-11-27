@@ -1,6 +1,7 @@
 package com.rithwikkr0.soundsync.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -22,13 +23,15 @@ data class Settings(
 
 class SettingsStore(context: Context) {
     private val store = context.preferences
-    val settings = store.data.map { p ->
+    val settings = store.data.map(::read)
+
+    private fun read(p: Preferences) =
         Settings(p[onboarded] ?: false, p[nickname].orEmpty(), p[light] ?: false,
             p[dynamic] ?: false, p[maxGuests] ?: 4, p[autoDelete] ?: true, p[diagnostics] ?: false)
-    }
 
-    suspend fun update(value: Settings) {
+    suspend fun update(transform: (Settings) -> Settings) {
         store.edit {
+            val value = transform(read(it))
             it[onboarded] = value.onboarded
             it[nickname] = value.nickname
             it[light] = value.light

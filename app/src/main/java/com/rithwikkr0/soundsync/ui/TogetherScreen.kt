@@ -125,6 +125,7 @@ fun TogetherScreen(
             items(group.devices, key = { it.id }) { DeviceCard(it) }
             item { OutlinedButton({ ending = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(close)) } }
         }
+        item { BackgroundHelp() }
     }
 }
 

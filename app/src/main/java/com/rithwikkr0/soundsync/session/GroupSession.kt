@@ -92,6 +92,7 @@ internal class GroupSession(
         val type: MessageType, val song: Song, val position: Long, val playing: Boolean, val scheduledAt: Long?,
     )
     private var connectionJob: Job? = null
+    private var retryJob: Job? = null
     private var housekeeping: Job? = null
     private var invite: Invite? = null
     private var nickname: String = ""
@@ -216,9 +217,31 @@ internal class GroupSession(
 
     fun cacheBytes() = transferStore.size()
 
-    fun clearCache() {
-        if (state.value.role != Role.SOLO) return
-        scope.launch(Dispatchers.IO) { transferStore.prune(emptySet()) }
+    suspend fun clearCache(): Boolean {
+        if (state.value.role != Role.SOLO) return false
+        withContext(Dispatchers.IO) { transferStore.prune(emptySet()) }
+        return true
+    }
+
+    fun priorSessionEnded() {
+        if (state.value.role == Role.SOLO) state.value = state.value.copy(error = R.string.session_process_ended)
+    }
+
+    fun networkChanged() {
+        if (host != null) scope.launch { refreshAddresses() }
+    }
+
+    fun configure(autoDelete: Boolean, capacity: Int) {
+        transfers.configure(autoDelete)
+        host?.maxGuests = capacity
+    }
+
+    fun abortWaiting(): Boolean {
+        if (pending == null) return false
+        pending = null
+        state.value = state.value.copy(waiting = false)
+        updateQueue(queue, timeline?.id, queueShuffle, queueRepeat)
+        return true
     }
     private fun now() = SystemClock.elapsedRealtimeNanos()
 
@@ -293,7 +316,7 @@ internal class GroupSession(
         }
     }
 
-    private fun hostReceived(peer: ControlLink, frame: Frame, receivedAt: Long) {
+    private fun hostReceived(peer: ControlLink, frame: Frame) {
         scope.launch {
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
             if (frame.type == MessageType.TRACK_READY) transfers.hostStatus(peer, frame.body)
@@ -368,30 +391,7 @@ internal class GroupSession(
         connectionJob = scope.launch {
             try {
                 val link = joinHost(destination, guestId, name)
-                client = link
-                state.value = state.value.copy(connection = Connection.CONNECTED,
-                    devices = listOf(Device("host", link.name, Role.HOST), Device(guestId, name, Role.GUEST)))
-                link.start(scope, { frame ->
-                    val received = now()
-                    scope.launch {
-                        if (client === link) guestReceived(frame, received)
-                    }
-                }, {
-                    scope.launch {
-                        if (client === link) end(R.string.connection_lost)
-                    }
-                })
-                housekeeping = scope.launch {
-                    repeat(12) {
-                        if (!link.live) return@launch
-                        ping(link)
-                        delay(65)
-                    }
-                    while (link.live) {
-                        delay(3_000)
-                        ping(link)
-                    }
-                }
+                attachGuest(link, name)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (rejected: JoinRejected) {
@@ -403,6 +403,71 @@ internal class GroupSession(
             } catch (_: Exception) {
                 end(R.string.join_unreachable)
             }
+        }
+    }
+
+    private fun attachGuest(link: ControlLink, name: String) {
+        client = link
+        guestEngine = GuestEngine()
+        outstanding.clear()
+        timeline = null
+        guestApplied = null
+        state.value = state.value.copy(connection = Connection.CONNECTED, waiting = false,
+            devices = listOf(Device("host", link.name, Role.HOST), Device(link.id, name, Role.GUEST)))
+        link.start(scope, { frame ->
+            val received = now()
+            scope.launch { if (client === link) guestReceived(frame, received) }
+        }, {
+            scope.launch { if (client === link) reconnect(link) }
+        })
+        housekeeping?.cancel()
+        housekeeping = scope.launch {
+            repeat(12) {
+                if (!link.live) return@launch
+                ping(link)
+                delay(65)
+            }
+            while (link.live) {
+                delay(3_000)
+                ping(link)
+            }
+        }
+    }
+
+    private fun reconnect(lost: ControlLink) {
+        val destination = invite ?: return end(R.string.connection_lost)
+        client = null
+        housekeeping?.cancel()
+        transfers.guestDisconnected()
+        timeline = null
+        guestApplied = null
+        silence()
+        state.value = state.value.copy(connection = Connection.RECONNECTING, calibrating = false, waiting = false,
+            devices = state.value.devices.map { it.copy(connection = Connection.RECONNECTING, accuracy = Accuracy.SYNCING) })
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            val limit = now() + 60_000_000_000L
+            var backoff = 650L
+            while (now() < limit) {
+                delay(backoff.coerceAtMost(((limit - now()) / 1_000_000L).coerceAtLeast(0)))
+                if (now() >= limit) break
+                try {
+                    val restored = joinHost(destination, lost.id, nickname, lost.key)
+                    attachGuest(restored, nickname)
+                    return@launch
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (rejected: JoinRejected) {
+                    if (rejected.reason == "invite") {
+                        end(R.string.session_ended)
+                        return@launch
+                    }
+                } catch (_: java.io.IOException) {
+                    // Retry on the original address after the interface returns.
+                }
+                backoff = (backoff * 2).coerceAtMost(8_000L)
+            }
+            end(R.string.reconnect_timed_out)
         }
     }
 
@@ -478,6 +543,8 @@ internal class GroupSession(
         connectionJob = null
         housekeeping?.cancel()
         housekeeping = null
+        retryJob?.cancel()
+        retryJob = null
         val departing = client
         val guestRole = state.value.role == Role.GUEST
         client = null
