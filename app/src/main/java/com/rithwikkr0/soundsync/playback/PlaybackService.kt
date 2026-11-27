@@ -15,6 +15,8 @@ import com.rithwikkr0.soundsync.MainActivity
 import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.session.GroupSession
+import com.rithwikkr0.soundsync.session.GroupTransfer
+import com.rithwikkr0.soundsync.session.Role
 import com.rithwikkr0.soundsync.session.Invite
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,8 +44,11 @@ class PlaybackService : MediaSessionService() {
     private lateinit var session: MediaSession
     private lateinit var player: ExoPlayer
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val group = GroupSession(scope, { messages.tryEmit(it) }, {})
-    val groupState = group.status
+    private val group by lazy { GroupSession(this, scope, { messages.tryEmit(it) }, ::onRole, ::onRemoteQueue) }
+    val groupState get() = group.status
+    private var remoteQueue = emptyList<Song>()
+    private var remoteShuffle = false
+    private var remoteRepeat = RepeatMode.OFF
     private val playback = MutableStateFlow(PlaybackState())
     val state = playback.asStateFlow()
     val messages = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 8)
@@ -108,15 +113,19 @@ class PlaybackService : MediaSessionService() {
     private fun index() = queue.indexOfFirst { it.id == current?.id }
 
     private fun publish() {
-        playback.value = PlaybackState(queue, current, player.isPlaying,
+        val guest = groupState.value.role == Role.GUEST
+        playback.value = PlaybackState(if (guest) remoteQueue else queue, current, player.isPlaying,
             player.playWhenReady && player.playbackState == Player.STATE_BUFFERING,
             player.currentPosition, player.duration.takeIf { it > 0 } ?: current?.durationMs ?: 0,
-            player.volume, shuffle, repeat)
+            player.volume, if (guest) remoteShuffle else shuffle, if (guest) remoteRepeat else repeat)
+        group.updateQueue(queue, current?.id, shuffle, repeat)
     }
 
     fun add(songs: List<Song>, playNow: Boolean = false) {
-        if (songs.isEmpty()) return
-        val newItems = songs.filterNot { song -> queue.any { it.id == song.id } }.distinctBy { it.id }
+        if (songs.isEmpty() || !canEdit()) return
+        val eligible = songs.filterNot { song -> queue.any { it.id == song.id } }.distinctBy { it.id }
+        val newItems = eligible.take((GroupTransfer.MAX_QUEUE - queue.size).coerceAtLeast(0))
+        if (newItems.size < eligible.size) messages.tryEmit(R.string.queue_limit)
         originalQueue = originalQueue + newItems
         queue = queue + if (shuffle) newItems.shuffled() else newItems
         if (playNow) playAt(queue.indexOfFirst { it.id == songs.first().id })
@@ -124,12 +133,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun move(from: Int, to: Int) {
+        if (!canEdit()) return
         queue = queue.move(from, to)
         if (!shuffle) originalQueue = queue
         publish()
     }
 
     fun remove(song: Song) {
+        if (!canEdit()) return
         val removeIndex = queue.indexOf(song)
         queue = queue.filterNot { it.id == song.id }
         originalQueue = originalQueue.filterNot { it.id == song.id }
@@ -144,6 +155,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun clear() {
+        if (!canEdit()) return
         queue = emptyList()
         originalQueue = emptyList()
         current = null
@@ -152,17 +164,20 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun shuffle() {
+        if (!canEdit()) return
         shuffle = !shuffle
         queue = if (shuffle) queue.orderedShuffle(current) else originalQueue
         publish()
     }
 
     fun repeat() {
+        if (!canEdit()) return
         repeat = repeat.next()
         publish()
     }
 
     fun playAt(index: Int) {
+        if (!canEdit()) return
         queue.getOrNull(index)?.let { load(it, 0, true) }
     }
 
@@ -201,8 +216,31 @@ class PlaybackService : MediaSessionService() {
     fun seek(position: Long) { player.seekTo(position.coerceIn(0, state.value.duration)) }
     fun volume(value: Float) { player.volume = value.coerceIn(0f, 1f) }
 
-    fun hostGroup(name: String, capacity: Int) = group.host(name, capacity)
-    fun joinGroup(invite: Invite, name: String) = group.join(invite, name)
+    private fun canEdit(): Boolean {
+        if (groupState.value.role != Role.GUEST) return true
+        messages.tryEmit(R.string.host_queue_only)
+        return false
+    }
+
+    private fun onRole(role: Role) {
+        if (role == Role.GUEST) {
+            player.pause()
+            player.clearMediaItems()
+            current = null
+        }
+        if (role == Role.SOLO) remoteQueue = emptyList()
+        publish()
+    }
+
+    private fun onRemoteQueue(songs: List<Song>, shuffled: Boolean, mode: RepeatMode) {
+        remoteQueue = songs
+        remoteShuffle = shuffled
+        remoteRepeat = mode
+        publish()
+    }
+
+    fun hostGroup(name: String, capacity: Int, autoDelete: Boolean) = group.host(name, capacity, autoDelete)
+    fun joinGroup(invite: Invite, name: String, autoDelete: Boolean) = group.join(invite, name, autoDelete)
     fun endGroup() = group.end()
     fun renewInvite() = group.renew()
     fun sessionAddress(ip: String) = group.selectAddress(ip)

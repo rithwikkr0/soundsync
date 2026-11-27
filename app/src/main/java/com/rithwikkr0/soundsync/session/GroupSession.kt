@@ -1,7 +1,10 @@
 package com.rithwikkr0.soundsync.session
 
+import android.content.Context
 import android.os.SystemClock
 import com.rithwikkr0.soundsync.R
+import com.rithwikkr0.soundsync.data.Song
+import com.rithwikkr0.soundsync.playback.RepeatMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,9 +49,11 @@ data class GroupState(
 )
 
 internal class GroupSession(
+    context: Context,
     private val scope: CoroutineScope,
     private val message: (Int) -> Unit,
     private val onRole: (Role) -> Unit,
+    onGuestQueue: (List<Song>, Boolean, RepeatMode) -> Unit,
 ) : Closeable {
     private val state = MutableStateFlow(GroupState())
     val status = state.asStateFlow()
@@ -61,16 +66,31 @@ internal class GroupSession(
     private var addresses = emptyList<LocalAddress>()
     private var advertised: String? = null
     private val devices = linkedMapOf<String, Device>()
+    private val transferStore = TransferStore(context)
+    private val transfers = GroupTransfer(scope, transferStore, { host }, {
+        invite?.let { destination -> client?.let { destination to it } }
+    }, ::updateTransfers, onGuestQueue, message)
+
+    fun updateQueue(queue: List<Song>, id: String?, shuffled: Boolean, mode: RepeatMode) =
+        transfers.update(queue, id, shuffled, mode)
+
+    fun cacheBytes() = transferStore.size()
+
+    fun clearCache() {
+        if (state.value.role != Role.SOLO) return
+        scope.launch(Dispatchers.IO) { transferStore.prune(emptySet()) }
+    }
     private fun now() = SystemClock.elapsedRealtimeNanos()
 
-    fun host(name: String, capacity: Int) {
+    fun host(name: String, capacity: Int, autoDelete: Boolean) {
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
         state.value = GroupState(role = Role.HOST, connection = Connection.JOINING)
+        transfers.configure(autoDelete)
         onRole(Role.HOST)
         connectionJob = scope.launch {
             try {
                 val lan = withContext(Dispatchers.IO) {
-                    LanHost(scope, name, ::now, ::hostConnected, ::hostReceived, ::hostDisconnected) { }
+                    LanHost(scope, name, ::now, ::hostConnected, ::hostReceived, ::hostDisconnected, transfers::serve)
                         .apply { maxGuests = capacity }
                 }
                 host = lan
@@ -78,6 +98,7 @@ internal class GroupSession(
                 devices["host"] = Device("host", name, Role.HOST)
                 state.value = state.value.copy(connection = Connection.CONNECTED)
                 lan.start()
+                onRole(Role.HOST)
                 refreshAddresses()
                 housekeeping = scope.launch {
                     while (true) {
@@ -126,6 +147,7 @@ internal class GroupSession(
         scope.launch {
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
             devices[peer.id] = Device(peer.id, peer.name, Role.GUEST)
+            transfers.newPeer(peer)
             broadcastDevices()
         }
     }
@@ -133,6 +155,7 @@ internal class GroupSession(
     private fun hostReceived(peer: ControlLink, frame: Frame, receivedAt: Long) {
         scope.launch {
             if (host?.authenticate(peer.id, peer.key) !== peer) return@launch
+            if (frame.type == MessageType.TRACK_READY) transfers.hostStatus(peer, frame.body)
             if (frame.type == MessageType.DEVICE_UPDATE) {
                 val row = devices[peer.id] ?: return@launch
                 devices[peer.id] = row.copy(
@@ -147,29 +170,47 @@ internal class GroupSession(
         scope.launch {
             if (host?.links?.any { it.id == peer.id } != false) return@launch
             devices.remove(peer.id)
+            transfers.peerLeft(peer)
             broadcastDevices()
         }
     }
 
+    private fun updateTransfers() {
+        if (host != null) broadcastDevices()
+        val source = client
+        val local = transfers.guestStatus()
+        if (source != null && local != null) state.value = state.value.copy(
+            devices = state.value.devices.map { if (it.id == source.id) it.copy(progress = local.percent, issue = local.issue) else it }
+        )
+    }
+
     private fun broadcastDevices() {
-        val rows = devices.values.toList()
+        val rows = devices.values.map { row ->
+            val current = transfers.statusFor(row.id)
+            row.copy(progress = current?.percent, issue = current?.issue)
+        }
         state.value = state.value.copy(devices = rows)
         val json = JSONArray()
         rows.forEach { device ->
             json.put(JSONObject().put("id", device.id).put("name", device.name).put("role", device.role.name)
                 .put("accuracy", device.accuracy.name).put("rtt", device.rttMs).put("offset", device.offsetMs)
-                .put("progress", device.progress))
+                .put("progress", device.progress).put("issue", when (device.issue) {
+                    R.string.storage_low -> "storage"
+                    R.string.transfer_failed -> "failed"
+                    else -> null
+                }))
         }
         val frame = Frame(MessageType.DEVICE_UPDATE, JSONObject().put("devices", json)
             .put("controls", state.value.guestControls))
         host?.links?.forEach { it.send(frame) }
     }
 
-    fun join(destination: Invite, name: String) {
+    fun join(destination: Invite, name: String, autoDelete: Boolean) {
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
         invite = destination
         nickname = name
         state.value = GroupState(role = Role.GUEST, connection = Connection.JOINING)
+        transfers.configure(autoDelete)
         onRole(Role.GUEST)
         val guestId = InviteKeys.randomToken()
         connectionJob = scope.launch {
@@ -222,6 +263,8 @@ internal class GroupSession(
                         .put("rtt", delay / 1e6).put("offset", offset / 1e6)))
                 }
             }
+            MessageType.QUEUE_UPDATE -> transfers.readCatalog(frame.body)
+            MessageType.TRACK_OFFER -> Offer.fromJson(frame.body)?.let(transfers::receiveOffer)
             MessageType.DEVICE_UPDATE -> {
                 val rows = frame.body.optJSONArray("devices") ?: return
                 val list = buildList {
@@ -231,7 +274,12 @@ internal class GroupSession(
                         add(Device(row.optString("id"), row.optString("name").take(40), role,
                             progress = row.optInt("progress", -1).takeIf { it in 0..100 },
                             rttMs = row.optDouble("rtt").takeIf { it.isFinite() },
-                            offsetMs = row.optDouble("offset").takeIf { it.isFinite() }))
+                            offsetMs = row.optDouble("offset").takeIf { it.isFinite() },
+                            issue = when (row.optString("issue")) {
+                                "storage" -> R.string.storage_low
+                                "failed" -> R.string.transfer_failed
+                                else -> null
+                            }))
                     }
                 }
                 state.value = state.value.copy(devices = list, guestControls = frame.body.optBoolean("controls"))
@@ -246,6 +294,7 @@ internal class GroupSession(
         housekeeping?.cancel()
         housekeeping = null
         val departing = client
+        val guestRole = state.value.role == Role.GUEST
         client = null
         departing?.send(Frame(MessageType.BYE))
         host?.close()
@@ -255,6 +304,7 @@ internal class GroupSession(
         advertised = null
         devices.clear()
         state.value = GroupState(error = error)
+        transfers.stop(guestRole)
         onRole(Role.SOLO)
         error?.let(message)
     }

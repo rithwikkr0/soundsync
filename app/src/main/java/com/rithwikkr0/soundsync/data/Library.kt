@@ -25,7 +25,7 @@ data class Song(
     val added: Long = 0,
     val size: Long = 0,
     val modified: Long = 0,
-    val id: String = uri,
+    val id: String = java.util.UUID.nameUUIDFromBytes(uri.toByteArray(Charsets.UTF_8)).toString(),
 ) {
     fun mediaItem(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)

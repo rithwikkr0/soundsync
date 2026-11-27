@@ -168,7 +168,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     }
     fun runNetwork(action: String) {
         when (action) {
-            "host" -> vm.playback { hostGroup(name, prefs.maxGuests) }
+            "host" -> vm.playback { hostGroup(name, prefs.maxGuests, prefs.autoDelete) }
             "scan" -> navigate("scan")
             else -> {
                 val parsed = runCatching {
@@ -180,7 +180,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                 if (parsed == null) vm.message(R.string.invite_invalid)
                 else {
                     showTogether()
-                    vm.playback { joinGroup(parsed, name) }
+                    vm.playback { joinGroup(parsed, name, prefs.autoDelete) }
                 }
             }
         }
@@ -204,7 +204,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
         if (invite.credential.length == 6) {
             if (Build.VERSION.SDK_INT < 37 || context.allowed(localPermission)) {
                 showTogether()
-                vm.playback { joinGroup(invite, name) }
+                vm.playback { joinGroup(invite, name, prefs.autoDelete) }
             } else {
                 withNetwork("manual:${invite.host}:${invite.port}:${invite.credential}")
             }

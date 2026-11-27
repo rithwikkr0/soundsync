@@ -117,4 +117,9 @@
     <string name="local_network_denied">Allow Nearby devices to host or join. You can enable it in app settings.</string>
     <string name="default_nickname">This phone</string>
     <string name="leave_first">Leave your current session before opening another invite.</string>
+    <string name="storage_low">There is not enough space to save this song.</string>
+    <string name="source_unreadable">Could not read the song selected for this session.</string>
+    <string name="transfer_failed">The song could not be downloaded or verified.</string>
+    <string name="queue_limit">The queue can hold up to 80 songs.</string>
+    <string name="host_queue_only">Only the host can edit the shared queue.</string>
 </resources>
