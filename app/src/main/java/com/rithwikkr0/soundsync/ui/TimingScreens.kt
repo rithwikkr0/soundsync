@@ -1,6 +1,13 @@
 package com.rithwikkr0.soundsync.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.Intent
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -82,12 +89,41 @@ private fun NudgeButton(value: Int, label: Int, adjust: (Int) -> Unit) {
 }
 
 @Composable
-fun DiagnosticsScreen(group: GroupState, back: () -> Unit) {
+fun DiagnosticsScreen(vm: SoundViewModel, group: GroupState, back: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     TimingPage(R.string.diagnostics, back) {
         val reading = group.sync
+        val metrics = group.metrics
         Text(reading.drift?.let { stringResource(R.string.drift_value, it) }
             ?: stringResource(R.string.drift_pending), style = MaterialTheme.typography.titleMedium)
         Text(stringResource(if (reading.buffering) R.string.buffering else R.string.buffer_ready))
+        Text(stringResource(R.string.audio_underruns, metrics.underruns, metrics.underrunEstimateMs))
+        Text(stringResource(R.string.underrun_estimate_help, metrics.feedDelayMs), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.playback_speed_value, metrics.speed))
+        Text(stringResource(R.string.correction_rates, metrics.speedPerMinute, metrics.seeksPerMinute))
+        Text(stringResource(if (metrics.transferRunning) R.string.transfer_active else R.string.transfer_idle,
+            metrics.transferBytesPerSecond / 1024))
+        metrics.latestSelectionMs?.let { Text(stringResource(R.string.selection_time, it)) }
+        OutlinedButton(onClick = {
+            val text = vm.diagnosticsText() ?: return@OutlinedButton
+            scope.launch {
+                runCatching {
+                    val file = withContext(Dispatchers.IO) {
+                        val directory = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+                        File(directory, "SoundSync-diagnostics.txt").apply { writeText(text) }
+                    }
+                    val uri = FileProvider.getUriForFile(context, context.packageName + ".diagnostics", file)
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newRawUri(file.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, context.getString(R.string.export_diagnostics)))
+                }.onFailure { vm.message(R.string.diagnostics_export_failed) }
+            }
+        }) { Text(stringResource(R.string.export_diagnostics)) }
         if (group.transferEvents.isNotEmpty()) {
             Text(stringResource(R.string.transfer_events), style = MaterialTheme.typography.titleMedium)
             group.transferEvents.takeLast(18).asReversed().forEach { event ->

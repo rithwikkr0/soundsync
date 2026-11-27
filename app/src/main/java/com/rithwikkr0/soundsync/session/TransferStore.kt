@@ -7,7 +7,7 @@ import android.os.Build
 import androidx.core.net.toUri
 import com.rithwikkr0.soundsync.data.Library
 import com.rithwikkr0.soundsync.data.Song
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -49,6 +49,16 @@ internal fun remoteSong(body: JSONObject): Song? {
 internal class StorageLow : IOException("Insufficient storage for audio")
 
 internal class TransferStore(private val context: Context) {
+    val meter = TransferMeter()
+
+    private companion object {
+        val filesWorker = java.util.concurrent.Executors.newFixedThreadPool(2) { work ->
+            Thread({
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                work.run()
+            }, "SoundSync file worker").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    }
     private val received = File(context.filesDir, "session-audio")
     private val staged = File(context.cacheDir, "session-source")
     private val resolver = context.contentResolver
@@ -65,7 +75,7 @@ internal class TransferStore(private val context: Context) {
         staged.mkdirs()
     }
 
-    suspend fun stage(song: Song): Pair<Offer, File> = withContext(Dispatchers.IO) {
+    suspend fun stage(song: Song): Pair<Offer, File> = withContext(filesWorker) {
         val fingerprint = fingerprint(song)
         val cached = known[song.uri]
         if (fingerprint != null && cached?.stamp == fingerprint && cached.file?.isFile == true) {
@@ -91,7 +101,7 @@ internal class TransferStore(private val context: Context) {
         }
     }
 
-    suspend fun find(offer: Offer): Song? = withContext(Dispatchers.IO) {
+    suspend fun find(offer: Offer): Song? = withContext(filesWorker) {
         val file = File(received, "${offer.hash}.audio")
         val coroutine = currentCoroutineContext()
         if (file.isFile && file.length() == offer.size) {
@@ -129,12 +139,13 @@ internal class TransferStore(private val context: Context) {
     }
 
     suspend fun download(invite: Invite, peer: ControlLink, offer: Offer, progress: (Int) -> Unit): Song =
-        withContext(Dispatchers.IO) {
+        withContext(filesWorker) {
             checkSpace(received, offer.size)
             val coroutine = currentCoroutineContext()
             val temp = File.createTempFile("receive-", ".part", received)
             try {
                 val socket = Socket()
+                meter.started()
                 try {
                     receiving.set(socket)
                     coroutine.ensureActive()
@@ -149,13 +160,17 @@ internal class TransferStore(private val context: Context) {
                         flush()
                     }
                     if (!wire.input.readBoolean()) throw IOException("The host no longer offers this song")
+                    var previous = 0L
                     temp.outputStream().buffered().use { output ->
                         TransferBytes.receive(wire.input, output, offer.size, offer.hash) { count ->
                             coroutine.ensureActive()
+                            meter.transferred(count - previous)
+                            previous = count
                             progress((count * 100 / offer.size).toInt().coerceAtMost(99))
                         }
                     }
                 } finally {
+                    meter.finished()
                     receiving.compareAndSet(socket, null)
                     runCatching { socket.close() }
                 }

@@ -325,7 +325,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                         }
                     }
                     composable("calibration") { CalibrationScreen(vm, group, { nav.popBackStack() }) }
-                    composable("diagnostics") { DiagnosticsScreen(group, { nav.popBackStack() }) }
+                    composable("diagnostics") { DiagnosticsScreen(vm, group, { nav.popBackStack() }) }
                 }
             }
         }

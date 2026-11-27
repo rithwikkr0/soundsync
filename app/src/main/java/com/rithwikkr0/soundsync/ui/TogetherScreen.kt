@@ -130,6 +130,7 @@ fun TogetherScreen(
             items(group.devices, key = { it.id }) { DeviceCard(it) }
             item { OutlinedButton({ ending = true }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(close)) } }
         }
+        item { Text(stringResource(R.string.hotspot_audio_tip), style = MaterialTheme.typography.bodySmall) }
         item { BackgroundHelp() }
     }
 }

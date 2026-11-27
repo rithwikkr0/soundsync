@@ -112,6 +112,8 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.update(update) }
     }
 
+    fun diagnosticsText() = service.value?.diagnosticsText()
+
     fun playback(action: PlaybackService.() -> Unit) {
         service.value?.action() ?: message(R.string.service_unavailable)
     }

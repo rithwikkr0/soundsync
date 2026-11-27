@@ -90,23 +90,31 @@ internal sealed interface Correction {
 
 internal class DriftController {
     private var lastSeek: Long? = null
+    private var quietUntil = 0L
     private var speed = 1f
+    private val errors = ArrayDeque<Long>()
 
     fun correct(actual: Long, expected: Long, now: Long): Correction {
-        val error = expected - actual
-        if (abs(error) > 150 && (lastSeek == null || now - checkNotNull(lastSeek) >= 3_000 * MILLIS)) {
+        errors.addLast(expected - actual)
+        if (errors.size > 5) errors.removeFirst()
+        if (now < quietUntil || errors.size < 5) return Correction.None
+        val error = errors.sorted()[2]
+        if (abs(error) > 250 && (lastSeek == null || now - checkNotNull(lastSeek) >= 10_000 * MILLIS)) {
             lastSeek = now
-            speed = 1f
+            reset(now)
             return Correction.Seek(expected)
         }
-        val target = if (abs(error) < 20) 1f else (1f + error / 12_000f).coerceIn(0.99f, 1.01f)
-        if (abs(speed - target) < 0.0005f) return Correction.None
+        val sameDirection = (speed > 1f && error > 0) || (speed < 1f && error < 0)
+        val adjust = abs(error) >= 30 || sameDirection && abs(error) > 18
+        val target = if (adjust) (1f + error / 30_000f).coerceIn(0.995f, 1.005f) else 1f
+        if (target == speed || target != 1f && abs(speed - target) < 0.0007f) return Correction.None
         speed = target
         return Correction.Speed(target)
     }
 
-    fun reset() {
-        lastSeek = null
+    fun reset(now: Long) {
+        quietUntil = now + 3_000 * MILLIS
+        errors.clear()
         speed = 1f
     }
 }

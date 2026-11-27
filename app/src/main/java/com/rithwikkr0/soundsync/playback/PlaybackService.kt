@@ -32,6 +32,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -168,7 +169,18 @@ class PlaybackService : MediaSessionService() {
             setHandleAudioBecomingNoisy(true)
             setPauseAtEndOfMediaItems(true)
             setPreloadConfiguration(ExoPlayer.PreloadConfiguration(4_000_000))
+            addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioUnderrun(
+                    eventTime: AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long,
+                ) {
+                    group.audioUnderrun(bufferSizeMs, elapsedSinceLastFeedMs)
+                }
+            })
             addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying && role != Role.SOLO) current?.let { group.trackPlaying(it.id) }
+                }
+
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
                         player.playbackState == Player.STATE_ENDED
@@ -224,6 +236,7 @@ class PlaybackService : MediaSessionService() {
             while (isActive) {
                 if (player.isPlaying || role != Role.SOLO) {
                     val now = SystemClock.elapsedRealtimeNanos()
+                    group.playbackProgress(player.isPlaying, (state.value.duration - state.value.position).coerceAtLeast(0))
                     advanceEarly(now)
                     if (now - correctionAt >= 1_000 * MILLIS) {
                         correctionAt = now
@@ -516,7 +529,7 @@ class PlaybackService : MediaSessionService() {
         deadline.submit(plan.time) {
             scheduled = false
             upcoming = null
-            drift.reset()
+            drift.reset(SystemClock.elapsedRealtimeNanos())
             player.playbackParameters = PlaybackParameters.DEFAULT
             if (current?.id != song.id) {
                 val prepared = player.mediaItemCount > 1 && player.getMediaItemAt(1).mediaId == song.id
@@ -536,7 +549,7 @@ class PlaybackService : MediaSessionService() {
             }
             anchor = value
             saveQueue()
-            if (value.playing && player.playWhenReady) group.trackPlaying(song.id)
+            if (value.playing && player.isPlaying) group.trackPlaying(song.id)
             publish()
         }
         publish()
@@ -584,7 +597,7 @@ class PlaybackService : MediaSessionService() {
         if (latest == null || !latest.playing || !player.isPlaying || scheduled ||
             latest.id != current?.id || group.status.value.resume
         ) {
-            group.record(null, buffering, null)
+            group.record(null, buffering, null, player.playbackParameters.speed)
             return
         }
         val expected = latest.positionAt(now, group.offset, group.status.value.timingMs)
@@ -602,7 +615,7 @@ class PlaybackService : MediaSessionService() {
                 CorrectionRecord(R.string.correction_seek, expected - actual)
             }
         }
-        group.record(actual - expected, buffering, correction)
+        group.record(actual - expected, buffering, correction, player.playbackParameters.speed)
     }
 
     fun toggle() {
@@ -670,6 +683,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun volume(value: Float) { player.volume = value.coerceIn(0f, 1f) }
+
+    fun diagnosticsText() = group.reportText()
 
     fun requestHostSong(id: String, action: com.rithwikkr0.soundsync.session.SongAction) = group.requestSong(id, action)
 
@@ -754,7 +769,7 @@ class PlaybackService : MediaSessionService() {
         scheduled = false
         upcoming = null
         anchor = null
-        drift.reset()
+        drift.reset(SystemClock.elapsedRealtimeNanos())
         player.playbackParameters = PlaybackParameters.DEFAULT
         player.pause()
     }

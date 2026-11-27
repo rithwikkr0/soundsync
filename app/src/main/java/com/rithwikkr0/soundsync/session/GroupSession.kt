@@ -57,6 +57,7 @@ data class GroupState(
     val catalogLoaded: Boolean = false,
     val localTracks: Map<String, LocalTrack> = emptyMap(),
     val transferEvents: List<TransferEvent> = emptyList(),
+    val metrics: PlaybackMetrics = PlaybackMetrics(),
     val waiting: Boolean = false,
     val resume: Boolean = false,
     val calibrating: Boolean = false,
@@ -97,6 +98,7 @@ internal class GroupSession(
     private var appliedSequence = 0L
     private val commandWindows = mutableMapOf<String, CommandWindow>()
     private val catalog = HostCatalog(scope)
+    private val diagnostics = PlaybackDiagnostics(::now)
     private var catalogReader = CatalogReader()
     private var catalogFrames = kotlinx.coroutines.channels.Channel<Frame>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var catalogJob: Job? = null
@@ -138,6 +140,7 @@ internal class GroupSession(
     }
 
     fun requestSong(id: String, action: SongAction) {
+        if (action == SongAction.PLAY && client != null && state.value.guestQueue) diagnostics.request(id)
         sendRequest(MessageType.SONG_REQUEST, JSONObject().put("id", id).put("action", action.name), queueEdit = true)
     }
 
@@ -160,6 +163,7 @@ internal class GroupSession(
         val action = SongAction.entries.find { it.name == body.optString("action") } ?: return false
         val oldUrgent = urgent
         urgent = if (action == SongAction.PLAY) null else song.id
+        if (action == SongAction.PLAY) diagnostics.request(song.id)
         if (songCommand(song, action)) return true
         urgent = oldUrgent
         return false
@@ -217,14 +221,17 @@ internal class GroupSession(
         applyGuest()
     }
 
-    fun record(drift: Long?, buffering: Boolean, correction: CorrectionRecord?) {
+    fun record(drift: Long?, buffering: Boolean, correction: CorrectionRecord?, speed: Float) {
         if (state.value.role == Role.SOLO) return
         val old = state.value.sync.corrections
+        correction?.let { diagnostics.correction(it.event == R.string.correction_seek, it.argument) }
+        val rtt = estimator.estimate?.rtt?.let { it / 1e6 } ?: state.value.devices.mapNotNull { it.rttMs }.maxOrNull()
+        val metrics = diagnostics.sample(speed, drift, rtt, buffering, transfers.transferSample(now()))
         state.value = state.value.copy(sync = SyncReading(drift, buffering,
-            correction?.let { (listOf(it) + old).take(16) } ?: old))
+            correction?.let { (listOf(it) + old).take(16) } ?: old), metrics = metrics)
         val accuracy = when {
             drift == null || buffering -> Accuracy.SYNCING
-            abs(drift) >= 20 -> Accuracy.DRIFTING
+            abs(drift) >= 30 -> Accuracy.DRIFTING
             else -> Accuracy.IN_SYNC
         }
         if (host != null) {
@@ -243,6 +250,7 @@ internal class GroupSession(
     }
 
     fun trackPlaying(id: String) {
+        diagnostics.playing(id)
         if (id != CALIBRATION_ID) {
             if (urgent == id) urgent = null
             transfers.playing(id)
@@ -268,7 +276,16 @@ internal class GroupSession(
 
     fun cacheUsage() = transferStore.usage()
 
+    fun audioUnderrun(bufferMs: Long, feedMs: Long) {
+        if (state.value.role != Role.SOLO) diagnostics.underrun(bufferMs, feedMs)
+    }
+
+    fun reportText(): String = diagnostics.export(state.value.role, state.value.metrics)
+
+    fun playbackProgress(playing: Boolean, remainingMs: Long) = transfers.playbackProgress(playing, remainingMs)
+
     private fun fileEvent(event: TransferEvent) {
+        diagnostics.line("transfer_${event.kind.name.lowercase()} bytes=${event.bytes} title=${event.title.replace('\n', ' ')}")
         if (event.kind != TransferEventKind.PREFETCH) diskState.value++
         state.value = state.value.copy(transferEvents = (state.value.transferEvents + event).takeLast(120))
     }
@@ -306,6 +323,7 @@ internal class GroupSession(
 
     fun host(name: String, capacity: Int, autoDelete: Boolean) {
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
+        diagnostics.reset()
         state.value = GroupState(role = Role.HOST, connection = Connection.JOINING, timingMs = timing,
             guestPlayback = allowPlayback, guestQueue = allowQueue)
         transfers.configure(autoDelete)
@@ -489,6 +507,7 @@ internal class GroupSession(
         if (state.value.role != Role.SOLO || connectionJob?.isActive == true) return
         invite = destination
         nickname = name
+        diagnostics.reset()
         state.value = GroupState(role = Role.GUEST, connection = Connection.JOINING, timingMs = timing)
         transfers.configure(autoDelete)
         onRole(Role.GUEST)
@@ -690,7 +709,8 @@ internal class GroupSession(
         addresses = emptyList()
         advertised = null
         devices.clear()
-        state.value = GroupState(error = error, timingMs = timing, transferEvents = state.value.transferEvents)
+        state.value = GroupState(error = error, timingMs = timing, transferEvents = state.value.transferEvents,
+            metrics = state.value.metrics)
         pending = null
         timeline = null
         guestApplied = null

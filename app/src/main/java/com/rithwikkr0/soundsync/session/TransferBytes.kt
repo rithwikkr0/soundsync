@@ -27,7 +27,7 @@ internal object TransferBytes {
         return digest.digest().hex() to size
     }
 
-    fun send(input: InputStream, output: DataOutputStream) {
+    fun send(input: InputStream, output: DataOutputStream, tick: (Int) -> Unit = {}) {
         val block = ByteArray(CHUNK)
         while (true) {
             val count = input.read(block)
@@ -35,6 +35,7 @@ internal object TransferBytes {
             if (count == 0) continue
             output.writeInt(count)
             output.write(block, 0, count)
+            tick(count)
         }
         output.writeInt(0)
         output.flush()

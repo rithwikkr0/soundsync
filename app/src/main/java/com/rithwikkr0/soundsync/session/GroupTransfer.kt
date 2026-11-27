@@ -38,6 +38,24 @@ internal class GroupTransfer(
     private var shuffle = false
     private var window = emptyList<String>()
     private val retention = TransferWindow()
+    private data class TransferPacing(val playing: Boolean, val urgent: Set<String>)
+    @Volatile private var pacing = TransferPacing(false, emptySet())
+    private var audible = false
+    private var remainingMs = 0L
+
+    fun playbackProgress(playing: Boolean, remaining: Long) {
+        audible = playing
+        remainingMs = remaining
+        refreshPacing()
+    }
+
+    fun transferSample(now: Long) = storage.meter.sample(now)
+
+    private fun refreshPacing() {
+        if (host() == null) return
+        val next = window.firstOrNull { it != focus && it != urgent }
+        pacing = TransferPacing(audible, setOfNotNull(focus, urgent, next.takeIf { remainingMs <= 20_000 }))
+    }
     private val titles = mutableMapOf<String, String>()
     val previousPlaying get() = retention.previous
     private var autoDelete = true
@@ -68,6 +86,7 @@ internal class GroupTransfer(
         repeat = mode
         window = retention.downloadOrder(queue.map(Song::id), active, mode, requested)
         val protected = retention.retained(window)
+        refreshPacing()
         sourceJob?.cancel()
         sourceCleanup?.cancel()
         offered.keys.retainAll(protected)
@@ -134,16 +153,34 @@ internal class GroupTransfer(
         val key = wire.input.readUTF()
         val hash = wire.input.readUTF()
         val remote = host()?.authenticate(id, key)
-        val file = offered.values.firstOrNull { it.first.hash == hash }?.second
+        val entry = offered.values.firstOrNull { it.first.hash == hash }
+        val file = entry?.second
         if (remote == null || hash !in offeredByPeer[id].orEmpty() || file?.isFile != true) {
             wire.output.writeBoolean(false)
             wire.output.flush()
             return
         }
-        file.inputStream().buffered().use {
-            wire.output.writeBoolean(true)
-            wire.output.flush()
-            TransferBytes.send(it, wire.output)
+        val thread = android.os.Process.myTid()
+        val originalPriority = android.os.Process.getThreadPriority(thread)
+        storage.meter.started()
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            file.inputStream().buffered().use {
+                wire.output.writeBoolean(true)
+                wire.output.flush()
+                TransferBytes.send(it, wire.output) { bytes ->
+                    storage.meter.transferred(bytes.toLong())
+                    val policy = pacing
+                    val priority = offered.values.any { item -> item.first.hash == hash && item.first.song.id in policy.urgent }
+                    if (policy.playing && !priority) {
+                        wire.output.flush()
+                        Thread.sleep(bytes * 1_000L / (512 * 1024))
+                    }
+                }
+            }
+        } finally {
+            storage.meter.finished()
+            android.os.Process.setThreadPriority(originalPriority)
         }
     }
 
@@ -353,6 +390,8 @@ internal class GroupTransfer(
         focus = null
         retention.clear()
         titles.clear()
+        audible = false
+        pacing = TransferPacing(false, emptySet())
         guestStatus = null
         guestDownloadId = null
         failed.clear()

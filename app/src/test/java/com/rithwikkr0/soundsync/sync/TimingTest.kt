@@ -27,14 +27,28 @@ class TimingTest {
         assertEquals(reading, clock.estimate)
     }
 
-    @Test fun driftControllerKeepsPitchCorrectionSmallAndSeeksAtMostEveryThreeSeconds() {
+    @Test fun usesMedianHysteresisAndCapsSpeedAndHardSeeks() {
         val drift = DriftController()
-        assertEquals(Correction.None, drift.correct(1_000, 1_019, 1_000 * MILLIS))
-        assertEquals(Correction.Speed(1.01f), drift.correct(1_000, 1_150, 2_000 * MILLIS))
-        assertEquals(Correction.Seek(1_151), drift.correct(1_000, 1_151, 3_000 * MILLIS))
-        assertEquals(Correction.Speed(0.99f), drift.correct(1_500, 1_000, 4_000 * MILLIS))
-        assertEquals(Correction.Seek(1_000), drift.correct(1_500, 1_000, 6_000 * MILLIS))
-        assertEquals(Correction.None, drift.correct(1_000, 1_000, 7_000 * MILLIS))
+        drift.reset(0)
+        repeat(4) { assertEquals(Correction.None, drift.correct(1_000, 1_220, (it + 1) * 1_000 * MILLIS)) }
+        assertEquals(Correction.Speed(1.005f), drift.correct(1_000, 1_220, 5_000 * MILLIS))
+        assertEquals(Correction.None, drift.correct(1_000, 1_900, 6_000 * MILLIS))
+        drift.correct(1_000, 1_900, 7_000 * MILLIS)
+        assertEquals(Correction.Seek(1_900), drift.correct(1_000, 1_900, 8_000 * MILLIS))
+        repeat(9) { assertFalse(drift.correct(1_000, 1_900, (it + 9) * 1_000 * MILLIS) is Correction.Seek) }
+        assertEquals(Correction.Seek(1_900), drift.correct(1_000, 1_900, 18_000 * MILLIS))
+    }
+
+    @Test fun requiresPersistentDriftToStartAndReturnsToNormalInsideHysteresis() {
+        val drift = DriftController()
+        for (i in 1..5) assertEquals(Correction.None, drift.correct(1_000, 1_027, i * 1_000 * MILLIS))
+        listOf(31L, 28L, 70L).forEachIndexed { i, error ->
+            assertEquals(Correction.None, drift.correct(1_000, 1_000 + error, (i + 6) * 1_000 * MILLIS))
+        }
+        assertTrue(drift.correct(1_000, 1_080, 9_000 * MILLIS) is Correction.Speed)
+        drift.correct(1_000, 1_080, 10_000 * MILLIS)
+        repeat(2) { drift.correct(1_000, 1_010, (11 + it) * 1_000 * MILLIS) }
+        assertEquals(Correction.Speed(1f), drift.correct(1_000, 1_010, 13_000 * MILLIS))
     }
 
     @Test fun hostAndGuestLoopbackUsesFutureDeadlineAndCatchesUpAfterFileTransfer() {
@@ -57,7 +71,10 @@ class TimingTest {
         val late = play.plan(clock.guestTime, offset, 37, 180 * MILLIS, 60_000L)
         assertEquals(clock.guestTime + 180 * MILLIS, late.time)
         assertEquals(play.positionAt(late.time + offset + 37 * MILLIS, 0L, 0), late.position)
-        val correction = DriftController().correct(late.position - 220, late.position, late.time)
+        val controller = DriftController()
+        controller.reset(late.time)
+        repeat(4) { controller.correct(late.position - 300, late.position, late.time + it * 1_000 * MILLIS) }
+        val correction = controller.correct(late.position - 300, late.position, late.time + 4_000 * MILLIS)
         assertEquals(Correction.Seek(late.position), correction)
 
         val pause = host.schedule(play.id, 4_800, false, clock.hostTime)
