@@ -1,43 +1,38 @@
-# SoundSync protocol v1
+# SoundSync 1.1 session protocol
 
-All audio and control traffic stays on the local IPv4 network. Invite credentials and traffic travel in plaintext TCP, so use a trusted Wi-Fi network or hotspot. The host listens on an ephemeral port and advertises a selected private IPv4 interface. Numeric timestamps are integer nanoseconds on a monotonic clock. Integers on the binary stream are big-endian.
+All session traffic stays on the local IPv4 network. Credentials and payloads travel over plaintext TCP. Use a trusted Wi-Fi network or hotspot. Integers on the binary stream are big-endian. Timestamps are in monotonic nanoseconds.
 
-## Invites and control framing
+## Invitation and framing
 
-The QR URI is `soundsync://join?v=1&host=IP&port=PORT&token=TOKEN&name=NAME`. The 32 lowercase hex characters encode 128 random bits. Manual entry uses the same IPv4 address and port and a separate six-digit code. Renewing the invite rotates both credentials. Failed short-code attempts are rate-limited per source IP. Active guests can reconnect using a private per-guest key even after the host renews the invitation.
+The host advertises an ephemeral TCP port on a private IPv4 address. The QR uses `soundsync://join?v=1&host=IP&port=PORT&token=TOKEN&name=NAME`. The token is 128 random bits encoded as 32 lowercase hex characters. The alternative credential is a six-digit manual code. Invite renewal rotates both. A private per-guest key authorizes data and reconnects after renewal.
 
-A control socket opens with the four-byte magic `0x53534331`. Each frame is a four-byte length followed by that many UTF-8 bytes. The JSON envelope has integer `v`, string `type`, and object `body`. v1 rejects lengths outside 1 through 524,288 bytes and unknown versions or message types.
+Control TCP streams start with the four-byte magic `0x53534331`. Frames contain a four-byte length, from 1 to 524,288 bytes, then a UTF-8 JSON object with `v:1`, `type`, and `body`. The bootstrap envelope and invite syntax stay compatible with v1.0. v1.1 requires `body.protocol:2` on both HELLO and WELCOME. A host rejects a valid invitation from an older guest with `ERROR(reason=version)`. A v1.1 guest treats a WELCOME without protocol 2 as a version mismatch. The v1.1 side displays “Update SoundSync on both phones.”
+
+## Control messages
 
 | Message | Direction and body |
 |---|---|
-| HELLO | Guest to host. `id` is a 32-character hex guest identifier, `name` is the nickname, and `credential` is the QR token, manual code, or reconnect key. |
-| WELCOME | Host to guest. `name` and `key` are the host nickname and the private reconnect/data credential. |
-| ERROR | Host to guest. `reason` is `invite`, `rate`, `duplicate`, or `full`. |
-| PING / PONG | Guest sends `client` at send time. Host echoes it plus `received` and `sent`. Guest records local receive time. |
-| QUEUE_UPDATE | Host to guest. `queue` is an ordered array of track metadata. `window` lists the transfer priority IDs. `shuffled` and `repeat` describe the queue settings. |
-| TRACK_OFFER | Host to guest. Includes `id`, `hash` (SHA-256 hex), `size` in bytes, `title`, `artist`, `album`, and `duration` in milliseconds. |
-| TRACK_READY | Guest to host. Echoes `id` and `hash` with `status` of `progress`, `ready`, `storage`, or `failed`. `percent` is present for progress and readiness. |
-| PLAY / PAUSE / SEEK / NEXT / PREV | Host to guest. A timeline contains `seq`, `id`, `position` in milliseconds, `at` in host nanoseconds, and `playing`. Guest transport requests use the same types with `request=true` and optional `id` and `position`. The host validates requests and applies them only when guest controls are on. |
-| STATE | Host to guest. Sends the current timeline on join or reconnect. A cleared playback state has `seq` and `stopped=true`. |
-| DEVICE_UPDATE | Guest reports `rtt`, `offset` (milliseconds), and `accuracy`. The host broadcasts `controls` and the `devices` rows, with optional transfer progress and error reason. |
-| BYE | Either direction. The host sends `reason=ended` when ending the session. Guests send it when leaving intentionally. |
+| HELLO | Guest to host. `id` (32 lowercase hex characters), `name`, `credential`, and session `protocol`. |
+| WELCOME / ERROR | Host to guest. WELCOME carries host `name`, private `key`, and session `protocol`. ERROR reasons include `invite`, `rate`, `duplicate`, `full`, and `version`. |
+| PING / PONG | Guest sends `client`. Host echoes it with `received` and `sent`. Guest records local receive time. |
+| CATALOG_PAGE / CATALOG_DELTA | Host to guest. Fields are `revision`, zero-based `page`, `last`, and `gzip`. A delta adds `base`, the prior revision. The `gzip` field is Base64-encoded gzip of a JSON array with up to 200 metadata rows. Each row has stable `id`, `title`, `artist`, `album`, `duration` in ms, and `size` in bytes. A deletion row has a `remove` ID. Pages contain no local URIs, artwork, audio data, or offers. |
+| SONG_REQUEST | Guest to host. Includes stable catalog `id` and `action` of `PLAY`, `NEXT`, or `ADD`. |
+| QUEUE_EDIT | Guest to host. Includes `edit` of `REMOVE` or `MOVE`, track `id`, and for a move, a current queue `target` ID and boolean `after`. |
+| QUEUE_UPDATE | Host to guest. `queue` is ordered metadata, `window` lists prioritized transfer IDs, and `shuffled` and `repeat` describe host queue settings. |
+| TRACK_OFFER | Host to guest. Includes `id`, SHA-256 `hash`, `size`, title, artist, album, and duration. |
+| TRACK_READY | Guest to host. Echoes `id` and `hash`, with `status` of `progress`, `ready`, `storage`, or `failed`. `percent` is present for progress and readiness. |
+| PLAY / PAUSE / SEEK / NEXT / PREV | Host timeline carries increasing `seq`, track `id`, `position` in ms, `at` in host nanoseconds, and `playing`. Guest requests use a separate `command` sequence. A PLAY request with a track ID is a queue selection. |
+| STATE | Host snapshot of a timeline for new or reconnected guests. A clear operation carries `seq` and `stopped=true`. |
+| DEVICE_UPDATE | Both directions. A guest supplies `rtt`, `offset` in ms, and `accuracy`. The host reports `devices` and the independent boolean permissions `playback` and `queue`. |
+| COMMAND_NOTICE | Host to all guests. `command` is the authoritative order of accepted requests, with guest `name` and `action`. |
+| BYE | Either direction. The host uses `reason=ended` to terminate a session. |
 
-Local file URIs stay on the host. Queue IDs are derived from local URIs and are opaque to guests. For the click track, the reserved ID `@click` tells each phone to synthesize the same WAV file locally. Repeat and shuffle use the host's order.
+Guest commands carry `request=true` and a rising `command` per guest. The host ignores stale IDs, rejects unauthorized requests, limits each guest to five requests per rolling second, and applies queue edits by stable ID in host reception order. Accepted queue state and playback timelines come from the host. Catalog packets are scheduled behind ordinary control packets in the writer. Guests apply a revision only when all its pages have arrived.
 
-## Data socket
+## Data lane and playback
 
-Open a second TCP connection to the same address and port, with the four-byte magic `0x53534431`. The guest sends its ID, reconnect key, and requested hash as three Java `writeUTF` strings. The host checks that the guest is still connected and that it offered this hash to that guest. The host responds with one boolean byte. A successful response is followed by zero or more `int length` and payload pairs with each nonzero length at most 65,536, then a zero-length terminator.
+A data TCP stream starts with `0x53534431`, then guest ID, reconnect key, and requested hash as three Java `writeUTF` strings. An authenticated guest can fetch an offered hash. The response is one boolean byte, then on success a sequence of 32-bit chunk lengths and payloads of up to 65,536 bytes. A zero length ends the transfer. The guest hashes bytes during receive, checks length and digest, and renames the temporary file after verification.
 
-The guest looks for a verified cache or a local library file with matching bytes before opening the data socket. It reserves free space, downloads to a temporary file, verifies the byte count and SHA-256, and renames the file into app-private storage. Host staging uses the source URI, size and modification time for cache reuse where the provider exposes those fields. The prefetch window covers the current track, the next two tracks, and the previous track where available. Cleanup keeps the previous track usable and honors the local auto-delete setting.
+The download window puts the selected track first and prefetches the next two in host queue order when available. It protects the current and last audible tracks during a switch. A guest’s request can interrupt older prefetch. The host throttles background data transfers while audio plays. The active target and an imminent next track can use full speed. The host starts a new shared song only after its source is verified and all currently connected guests acknowledge verified files.
 
-## Timeline and recovery
-
-The guest initially requests 12 clock exchanges and then one roughly every three seconds. It estimates RTT and clock offset from four timestamps, ranks samples by RTT, uses the low-delay median, and smooths later estimates. Most scheduled actions use a 450 ms lead. The guest converts host time to local time and applies its own earbud advance. A late guest schedules a fresh local deadline and seeks to the position expected at that deadline.
-
-The player compares its position with the current timeline once a second. It uses a speed adjustment up to 1% for moderate drift and can seek for larger drift. A hard correction is limited to once per three seconds. On a network drop, reconnect retries use exponential backoff for about 60 seconds. Reconnected guests sample the clock again and request any audio they still need. A host whose network address changes displays a new invite address. Guests may need to rejoin using it.
-
-## Host library catalog
-
-The host sends the catalog separately from the shared queue. CATALOG_PAGE and CATALOG_DELTA have a revision, a zero-based page, a last flag, and gzip-compressed Base64 JSON containing up to 200 rows. A delta includes the base revision, changed metadata rows, and removal rows with a remove ID. Metadata consists of stable ID, title, artist, album, duration in milliseconds, and byte size. A catalog packet has no file URI or audio data.
-
-A guest browsing the catalog sends no data requests. SONG_REQUEST is a request to PLAY, NEXT, or ADD a named stable ID. The host resolves the ID against its current library and prioritizes the song on the ordinary transfer lane.
+Initial sync uses 12 clock exchanges followed by roughly one every three seconds. Most transport actions schedule 450 ms ahead. Each phone converts the host deadline to its local monotonic time and applies its selected Bluetooth advance. Late joiners catch up after verification. Drift corrections use a five-sample median, a 30 ms entry and 18 ms exit threshold, and ±0.5% speed limits. After a start or seek corrections pause for three seconds. Automatic hard seeks require more than 250 ms of median drift and are at least ten seconds apart. Network loss triggers reconnect for about one minute.

@@ -293,6 +293,9 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                             if (group.waiting) {
                                 Text(stringResource(R.string.preparing_song), style = MaterialTheme.typography.titleMedium)
                                 LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (group.role == Role.HOST) OutlinedButton({ vm.playback { cancelPreparation() } }) {
+                                    Text(stringResource(R.string.cancel))
+                                }
                             }
                             if (group.resume) Button({ vm.playback { resumeListening() } }) {
                                 Text(stringResource(R.string.resume_listening))

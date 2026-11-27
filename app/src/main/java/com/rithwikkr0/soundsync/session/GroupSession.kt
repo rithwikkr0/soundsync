@@ -276,6 +276,8 @@ internal class GroupSession(
 
     fun cacheUsage() = transferStore.usage()
 
+    suspend fun awaitCleanup() = transfers.awaitCleanup()
+
     fun audioUnderrun(bufferMs: Long, feedMs: Long) {
         if (state.value.role != Role.SOLO) diagnostics.underrun(bufferMs, feedMs)
     }
@@ -330,8 +332,10 @@ internal class GroupSession(
         onRole(Role.HOST)
         connectionJob = scope.launch {
             try {
+                transfers.awaitCleanup()
                 val lan = withContext(Dispatchers.IO) {
-                    LanHost(scope, name, ::now, ::hostConnected, ::hostReceived, ::hostDisconnected, transfers::serve)
+                    LanHost(scope, name, ::now, ::hostConnected, ::hostReceived, ::hostDisconnected,
+                        onVersionMismatch = { scope.launch { message(R.string.update_both_phones) } }, data = transfers::serve)
                         .apply { maxGuests = capacity }
                 }
                 host = lan
@@ -514,6 +518,7 @@ internal class GroupSession(
         val guestId = InviteKeys.randomToken()
         connectionJob = scope.launch {
             try {
+                transfers.awaitCleanup()
                 val link = joinHost(destination, guestId, name)
                 attachGuest(link, name)
             } catch (cancel: CancellationException) {
@@ -522,6 +527,7 @@ internal class GroupSession(
                 end(when (rejected.reason) {
                     "full" -> R.string.session_full
                     "rate" -> R.string.invite_throttled
+                    "version" -> R.string.update_both_phones
                     else -> R.string.invite_expired
                 })
             } catch (_: Exception) {
@@ -596,8 +602,8 @@ internal class GroupSession(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (rejected: JoinRejected) {
-                    if (rejected.reason == "invite") {
-                        end(R.string.session_ended)
+                    if (rejected.reason == "invite" || rejected.reason == "version") {
+                        end(if (rejected.reason == "version") R.string.update_both_phones else R.string.session_ended)
                         return@launch
                     }
                 } catch (_: java.io.IOException) {

@@ -16,6 +16,7 @@ import java.security.SecureRandom
 import java.util.Locale
 
 const val PROTOCOL_VERSION = 1
+internal const val SESSION_VERSION = 2
 
 enum class MessageType {
     CATALOG_PAGE, CATALOG_DELTA, SONG_REQUEST, QUEUE_EDIT, COMMAND_NOTICE,

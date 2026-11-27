@@ -33,9 +33,15 @@ class LanTransportTest {
         val first = InviteKeys.randomToken()
         val prior = host.keys
         try {
+            control(host.port, first, prior.token, 1).use { oldClient ->
+                val rejected = ProtocolCodec.read(oldClient.input)
+                assertEquals(MessageType.ERROR, rejected.type)
+                assertEquals("version", rejected.body.getString("reason"))
+            }
             control(host.port, first, prior.token).use { primary ->
                 val welcome = ProtocolCodec.read(primary.input)
                 assertEquals(MessageType.WELCOME, welcome.type)
+                assertEquals(SESSION_VERSION, welcome.body.getInt("protocol"))
                 val remoteKey = welcome.body.getString("key")
                 host.renew()
                 val second = InviteKeys.randomToken()
@@ -81,11 +87,11 @@ class LanTransportTest {
 
     private fun socket(port: Int) = Socket(InetAddress.getLoopbackAddress(), port).apply { soTimeout = 3_000 }
 
-    private fun control(port: Int, id: String, credential: String): Wire {
+    private fun control(port: Int, id: String, credential: String, version: Int = SESSION_VERSION): Wire {
         val wire = Wire(socket(port))
         wire.output.writeInt(ProtocolCodec.CONTROL)
         ProtocolCodec.write(wire.output, Frame(MessageType.HELLO, JSONObject()
-            .put("id", id).put("name", "Guest").put("credential", credential)))
+            .put("id", id).put("name", "Guest").put("credential", credential).put("protocol", version)))
         return wire
     }
 }

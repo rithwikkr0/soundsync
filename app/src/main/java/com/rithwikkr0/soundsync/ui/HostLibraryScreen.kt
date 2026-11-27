@@ -12,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.session.GroupState
@@ -23,6 +25,17 @@ fun HostLibraryScreen(vm: SoundViewModel, group: GroupState) {
     var query by rememberSaveable { mutableStateOf("") }
     var byArtist by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var preparing by rememberSaveable { mutableStateOf<String?>(null) }
+    val target = preparing
+    val playback = if (target == null) null else vm.player.collectAsStateWithLifecycle().value
+    val started = target != null && playback?.song?.id == target && playback.playing
+    val failed = target?.let { group.localTracks[it]?.failed } == true
+    LaunchedEffect(target, started, failed, group.guestQueue) {
+        if (target != null) {
+            if (!started && !failed && group.guestQueue) delay(30_000)
+            preparing = null
+        }
+    }
     val visible = remember(group.catalog, query, byArtist) {
         val primary: (Song) -> String = if (byArtist) Song::artist else Song::title
         group.catalog.asSequence()
@@ -37,7 +50,11 @@ fun HostLibraryScreen(vm: SoundViewModel, group: GroupState) {
                     if (!group.guestQueue) Text(stringResource(R.string.queue_controls_disabled))
                     SongAction.entries.forEach { action ->
                         TextButton(
-                            onClick = { vm.playback { requestHostSong(song.id, action) }; selected = null },
+                            onClick = {
+                                if (action == SongAction.PLAY) preparing = song.id
+                                vm.playback { requestHostSong(song.id, action) }
+                                selected = null
+                            },
                             enabled = group.guestQueue,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
@@ -55,6 +72,10 @@ fun HostLibraryScreen(vm: SoundViewModel, group: GroupState) {
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
             Text(stringResource(R.string.host_library), style = MaterialTheme.typography.headlineSmall)
+            if (preparing != null) {
+                Text(stringResource(R.string.preparing_song), style = MaterialTheme.typography.bodyMedium)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.search_host_library)) },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

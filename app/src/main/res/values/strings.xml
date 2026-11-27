@@ -220,4 +220,5 @@
     <string name="export_diagnostics">Export diagnostics log</string>
     <string name="diagnostics_export_failed">Unable to share the diagnostics log.</string>
     <string name="hotspot_audio_tip">Bluetooth and 2.4 GHz hotspots share a radio band. If audio stutters, try a 5 GHz hotspot if your phone offers it.</string>
+    <string name="update_both_phones">Update SoundSync on both phones.</string>
 </resources>

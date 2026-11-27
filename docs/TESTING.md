@@ -1,30 +1,33 @@
-# Two-phone test checklist
+# SoundSync 1.1 device testing
 
-Use two Android phones, one pair of Bluetooth earbuds per phone, and at least three local tracks on the host. Use two different earbud models if available. Install the same APK on both phones. Enable optional playback notifications if you plan to test background controls.
+Install the same v1.1 APK on two Android phones. Use one set of Bluetooth earbuds for each phone and at least six visibly named tracks on the host. Include some 5–10 MB files and one song long enough to give prefetch at least a minute. For transfer and deletion checks, keep copies of the test songs off the guest.
 
-| Test | What to check |
+## Functional checks
+
+| Area | Steps and expected observation |
 |---|---|
-| Library and solo playback | Grant music access. Search by artist and title, sort by recently added, import a file, and try Play now. Deny music access on a fresh install and verify the file picker still works. |
-| QR and deep link | Host over Wi-Fi, then scan with SoundSync on the guest. Separately open the invitation link on a phone with SoundSync installed. Confirm the link appears on the join screen and can connect. |
-| Manual and denied camera | Deny Camera access. Select Enter code or paste invite. Type the host's displayed IPv4 address with port and six-digit code. Verify a bad code shows a useful error. |
-| Invite renewal and capacity | Connect a guest. Renew the invite. Try the old invite from a fresh guest connection, then use the current invite. Set the limit to one and confirm a second guest is rejected. |
-| Transfer and late join | Start without the track on the guest. Observe transfer progress, play, then join mid-song. Compare the guest play position with the host. Join again with the same local file or retained cache and check that a second download is skipped. |
-| Shared transport | Play, pause, resume, seek, next and previous on the host. Confirm the guest follows. Enable guest controls and repeat from the guest. Disable them and verify that guest commands leave the host timeline unchanged. |
-| Queue and prefetch | Test move up/down, shuffle, repeat one and repeat all. Wait through a natural track transition. Verify the listener can go back to the previous track. Use one large file and Start without waiting to check that the slower device catches up. |
-| Bluetooth disconnect | Disconnect the guest's earbuds mid-song. Confirm the guest stays quiet and the host continues. Reconnect the earbuds and tap Resume listening. |
-| Audio focus | Interrupt the guest with a call or another audio app. Check that the host keeps playing and the guest can resume. Take a short call on the host and check synchronized pause and resume behavior. |
-| Network drop | Disable Wi-Fi briefly on the guest, then reconnect within a minute. Check Reconnecting and that playback returns in sync. Repeat with one phone's hotspot. Switch the host's network and rejoin with the new invite address if required. |
-| Background and rotation | Rotate during a session, turn off the screen, and use the notification or lock-screen controls. Swipe the task away and reopen it. Force-stop separately, then reopen and verify a safe return to solo mode with the local queue intact. |
-| Low storage and cleanup | Use a guest device with less free space than a test song (plus 16 MiB reserve). Verify the guest and host see the storage error. Test leaving, ending the session, retain files, and Clear downloaded audio. |
-| Host ends session | End the session on the host. Confirm the guest sees the notice and playback stops. Try joining again with the old invite. |
-| Calibration and measurement | Start the click track from the host and compare one earbud per phone. Apply +/−10 ms to get close, then +/−1 ms. For a measurement, record both earbuds through the same microphone and compare the two click peaks over several repetitions. Record the range and median and compare with the 40 ms target. |
+| Pairing | Scan the host QR on the same Wi-Fi. Join again by address and code with camera denied. Try an expired invite and a v1.0/v1.1 pair. The v1.1 phone should show the version update message. |
+| Browsing, no audio | Start the host with an empty queue. Join and browse **Host library**, then search by title, artist, or album and change sort. Inspect **Downloaded audio** before and after browsing. Its file count should stay at zero. While connected, import a new song on the host and confirm it appears. |
+| Pick and play | From the guest, choose **Play now** on three different previously unseen 5–10 MB tracks. Time from the tap to the start heard on both phones. On each phone, save the **Last song selection to playback** number from Diagnostics. The guest value starts at its request and the host value starts on receipt. Record each file size and whether the song was already cached. |
+| Queue requests | Use **Play next** and **Add to queue** from the guest. Check host queue order and then remove and reorder from the guest. Touch and hold the drag handle to move a row. Try the accessible move actions in the row menu. Confirm both queue views converge. |
+| Separate permissions | Verify play, pause, seek, next and previous on the guest. Turn playback controls off on the host while leaving editing on, then reverse the switches. Check the applicable controls are disabled with an explanation. Restart the host and verify both choices persist. |
+| Scheduling and recovery | Join mid-song, test play, pause, seek, previous, next and invite renewal, then briefly interrupt the guest’s Wi-Fi. Confirm the guest rejoins and catches up. Disconnect the guest earbuds and try **Resume listening**. End the session from the host. |
+| Prefetch and deletion | Queue six distinct tracks. During track 1 look for tracks 2 and 3 in the guest queue and the corresponding prefetch and verification entries in Diagnostics. After track 3 starts, track 1 should have a delete entry while track 2 stays available. Repeat with shuffle and repeat-all across a wrap. Skip ahead and confirm the new target takes priority. Verify host staging counts also shrink after cleanup. |
+| Keep and clear | With auto-delete on, end the session and check that verified downloads and host staging are cleared. Repeat with auto-delete off and verify files remain. In solo mode, clear the cache in Settings. For a low-space phone, verify the failed queue status and cancel the pending start on the host. |
+| Background and accessibility | Rotate in the scanner and queue, use manual entry before granting the camera, then lock the phones and try media controls. Try a call, notification permission denial, a force-stop, and restoring the local queue. |
+| Bluetooth calibration | Start the click track in **Adjust earbud timing** and compare one earbud per phone. Use the ±10 ms and ±1 ms controls. To measure audible alignment, record both earbuds with the same microphone and compare click peaks over several repetitions. |
 
-## Verification on the build machine
+## 30 minutes of stutter testing
 
-The Gradle wrapper completed `assembleDebug lintDebug testDebugUnitTest` with 12 passing JVM tests and zero lint errors. Lint reported dependency update notices and skipped an incompatible set of optional checks shipped by AndroidX Lifecycle. Android Build Tools verified the APK signature.
+1. Enable **Diagnostics** on both phones. Put them near each other and use the same earbuds, tracks, volume and calibration in both runs. Write down the phone models, Android versions, earbuds, and network band. Start with a 2.4 GHz hotspot if possible.
+2. Play for **15 minutes**. For the first five minutes, let the queue advance without touching controls. In the next five minutes, use a cold **Play now** request for a 5–10 MB song and do one skip while prefetch is running. In the last five minutes, leave both phones playing with their screens off. Note the elapsed time, track, and phone whenever you hear stutter or a quality change. Export the log from both phones before ending the session.
+3. Set the hotspot to **5 GHz** if available. Start a fresh session with the same queue and repeat the same three five-minute blocks. If 5 GHz is unavailable, repeat on the same network and note that the band was unchanged. Export from both phones again.
+4. Send the four exported logs, your audible glitch timestamps, the phone and earbud models, and these numbers from each run: underrun count, estimated gap total in ms, total time since audio-buffer writes in ms, speed changes and hard seeks per minute during a glitch, typical and peak drift and RTT, playback speed, active transfer throughput, and song-selection times with byte sizes. The audio underrun duration is a buffer-derived estimate from Media3. It does not measure acoustic Bluetooth dropout time.
 
-- The fake-clock loopback exercises the production host and guest timeline code. It checks future starts, late catch-up, ordered transport, and drift correction. The localhost socket test exercises authentication, invite renewal, capacity, reconnect credentials, and control traffic during a data transfer.
-- An Android 16 emulator hosted a session. A local test peer joined using the displayed manual code, exchanged clock frames, retrieved the queue and timeline, downloaded 1,504,044 bytes, and independently matched SHA-256.
-- On the same emulator, the Android guest opened a deep link, requested the audio on a separate socket, verified it, and played it. When a local test host dropped the control socket, the guest reauthenticated, reused the verified file, and resumed playback. A host BYE returned the guest to solo mode and removed the cached audio with auto-delete enabled.
-- The delivered APK installed as an update on the emulator, used Media3's foreground transport notification in the background, and responded to Android's media pause command. The scanner offered manual entry before camera permission, and the manual form stayed open after landscape rotation.
-- The guest diagnostics classified the emulator's player position as in sync during the smoke check. Audible Bluetooth timing, physical QR reliability, calls, and OEM background behavior still require device checks.
+The practical target for a typical 5–10 MB cold song is 1–3 seconds from selection to playback. Record the observed numbers. Wi-Fi contention, source access, verification, and each connected phone’s readiness affect that interval.
+
+## Build-machine measurements
+
+The Gradle wrapper completed `assembleDebug lintDebug testDebugUnitTest` with 18 passing JVM tests and zero lint errors. Android Build Tools verified the v1.1 APK signature. The APK installed and its activity launched on the Android emulator. System UI hangs prevented the interactive pairing and playback run.
+
+The production TCP data codec transferred and verified a 7,520,044-byte file in three localhost runs. The measured times were 464 ms, 181 ms, and 200 ms from opening the data connection to successful verification. They cover file transfer and SHA-256 on the same computer. Use the two-phone procedure for selection-to-audio and Bluetooth stutter measurements.

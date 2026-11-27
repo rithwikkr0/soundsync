@@ -219,11 +219,10 @@ class PlaybackService : MediaSessionService() {
         repeat = recovery.repeat
         queue.getOrNull(recovery.index)?.let { load(it, recovery.position, false) }
         if (journal.interruptedRole().isNotEmpty()) {
-            val guestInterrupted = journal.interruptedRole() == Role.GUEST.name
             journal.session("")
             group.priorSessionEnded()
             scope.launch {
-                if (guestInterrupted && settings.settings.first().autoDelete) group.clearCache()
+                if (settings.settings.first().autoDelete) group.clearCache()
                 refreshCache()
             }
         } else scope.launch { refreshCache() }
@@ -474,7 +473,7 @@ class PlaybackService : MediaSessionService() {
     fun shuffle() {
         if (!canEdit()) return
         shuffle = !shuffle
-        queue = if (shuffle) queue.orderedShuffle(current) else originalQueue
+        queue = if (shuffle) queue.orderedShuffle(queue.find { it.id == current?.id }) else originalQueue
         publish()
     }
 
@@ -557,7 +556,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun advanceEarly(now: Long) {
         val currentAnchor = anchor ?: return
-        if (role != Role.HOST || !player.isPlaying || scheduled || upcoming != null || !currentAnchor.playing) return
+        if (role != Role.HOST || !player.isPlaying || scheduled || upcoming != null ||
+            group.status.value.waiting || !currentAnchor.playing) return
         val current = current ?: return
         val duration = state.value.duration
         if (duration <= 0) return
@@ -572,7 +572,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun trackEnded() {
-        if (scheduled || upcoming != null) return
+        if (scheduled || upcoming != null || group.status.value.waiting) return
         when (role) {
             Role.GUEST -> Unit
             Role.HOST -> if (current?.id == CALIBRATION_ID) playSong(click, MessageType.NEXT)
@@ -685,6 +685,8 @@ class PlaybackService : MediaSessionService() {
     fun volume(value: Float) { player.volume = value.coerceIn(0f, 1f) }
 
     fun diagnosticsText() = group.reportText()
+
+    fun cancelPreparation() { if (group.abortWaiting()) upcoming = null }
 
     fun requestHostSong(id: String, action: com.rithwikkr0.soundsync.session.SongAction) = group.requestSong(id, action)
 
@@ -814,6 +816,11 @@ class PlaybackService : MediaSessionService() {
             if (previousRole == Role.GUEST || current?.id == CALIBRATION_ID) {
                 current = null
                 player.clearMediaItems()
+            } else if (previousRole == Role.HOST) {
+                val original = queue.find { it.id == current?.id }
+                if (original != null && original.uri != current?.uri) {
+                    load(original, player.currentPosition.coerceAtLeast(0), false)
+                }
             }
             calibrationReturn = null
         }
@@ -823,8 +830,11 @@ class PlaybackService : MediaSessionService() {
                 resources.release()
                 resumingAfterFocus = false
                 releaseFocus()
-                stopGroupForeground()
-                scope.launch { refreshCache() }
+                scope.launch {
+                    group.awaitCleanup()
+                    if (this@PlaybackService.role == Role.SOLO) stopGroupForeground()
+                    refreshCache()
+                }
             } else {
                 resources.acquire()
                 startGroupForeground()

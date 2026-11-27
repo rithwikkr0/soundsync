@@ -100,6 +100,7 @@ internal class LanHost(
     private val connected: (ControlLink) -> Unit,
     private val received: (ControlLink, Frame) -> Unit,
     private val disconnected: (ControlLink) -> Unit,
+    private val onVersionMismatch: () -> Unit = {},
     private val data: (Wire) -> Unit,
 ) : Closeable {
     private val listener = ServerSocket(0)
@@ -164,11 +165,17 @@ internal class LanHost(
                             ProtocolCodec.write(wire.output, Frame(MessageType.ERROR, JSONObject().put("reason", error)))
                             return
                         }
+                        if (body.optInt("protocol", 1) != SESSION_VERSION) {
+                            ProtocolCodec.write(wire.output,
+                                Frame(MessageType.ERROR, JSONObject().put("reason", "version").put("protocol", SESSION_VERSION)))
+                            onVersionMismatch()
+                            return
+                        }
                         val key = reservations[guestId]?.key ?: InviteKeys.randomToken()
                         val accepted = ControlLink(wire, guestId, guestName, key)
                         try {
                             ProtocolCodec.write(wire.output, Frame(MessageType.WELCOME, JSONObject()
-                                .put("name", nickname).put("key", key)))
+                                .put("name", nickname).put("key", key).put("protocol", SESSION_VERSION)))
                         } catch (error: IOException) {
                             accepted.close()
                             throw error
@@ -260,10 +267,12 @@ internal suspend fun joinHost(invite: Invite, id: String, nickname: String, remo
             val wire = Wire(socket)
             wire.output.writeInt(ProtocolCodec.CONTROL)
             ProtocolCodec.write(wire.output, Frame(MessageType.HELLO, JSONObject()
-                .put("id", id).put("name", nickname).put("credential", remoteKey ?: invite.credential)))
+                .put("id", id).put("name", nickname).put("credential", remoteKey ?: invite.credential)
+                .put("protocol", SESSION_VERSION)))
             val frame = ProtocolCodec.read(wire.input)
             if (frame.type == MessageType.ERROR) throw JoinRejected(frame.body.optString("reason"))
             if (frame.type != MessageType.WELCOME) throw IOException("Expected WELCOME")
+            if (frame.body.optInt("protocol", 1) != SESSION_VERSION) throw JoinRejected("version")
             val key = frame.body.optString("key")
             if (key.length != 32) throw IOException("Invalid reconnect key")
             ControlLink(wire, id, frame.body.optString("name", invite.name).take(40), key)

@@ -1,16 +1,16 @@
-# SoundSync
+# SoundSync 1.1
 
-SoundSync plays local music on up to five nearby Android phones. Each person listens through their own earbuds. One phone hosts the queue and the others join over the same Wi-Fi or hotspot. The app needs no account or internet access during playback.
+SoundSync plays local audio on up to five Android phones over the same Wi-Fi or hotspot. Each listener uses their own earbuds. Pair by QR or enter the host address and code. SoundSync needs no account or internet connection for listening.
 
 ## Install and build
 
-Install [SoundSync-debug.apk](dist/SoundSync-debug.apk) on two Android 8.0 or newer phones. In a development environment, enable USB debugging and run the install command for each connected device.
+Install [SoundSync-debug.apk](dist/SoundSync-debug.apk) on each phone. SoundSync requires Android 8.0 or newer. Update both phones before joining a v1.1 session.
 
 ```powershell
 adb -s SERIAL install -r dist/SoundSync-debug.apk
 ```
 
-Build with JDK 17 or 21, Android SDK Platform 37.2, Android SDK Build Tools 37.0.0, and the included Gradle wrapper. The first build downloads dependencies from the configured Gradle and Maven repositories.
+Use JDK 17 or 21, Android SDK Platform 37.2, Android SDK Build Tools 37.0.0, and the included Gradle wrapper.
 
 ```powershell
 .\gradlew.bat assembleDebug lintDebug testDebugUnitTest
@@ -18,17 +18,15 @@ New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item app/build/outputs/apk/debug/app-debug.apk dist/SoundSync-debug.apk -Force
 ```
 
-On macOS or Linux use `./gradlew` with the same Gradle task names. Debug builds use Android's local debug keystore at `~/.android/debug.keystore`. Preserve that keystore to install an update over an existing build signed by the same key.
+On macOS or Linux use `./gradlew` with the same task names. Preserve the local Android debug keystore to install signed updates over an existing debug build.
 
-## Host and join
+## Play together
 
-1. Connect both phones to the same Wi-Fi or use one phone's hotspot. Pair each phone with its own earbuds.
-2. On the host, open **Library**. Select songs from the library or use **Import files**, then tap **Add to queue**.
-3. Open **Together → Host session**. On the second phone, open **Together → Join session** and scan the QR. **Enter code** accepts the displayed host address with port and six-digit code.
-4. Wait for the guest's transfer to finish, then tap a track in **Queue**. The **Now playing** screen has the play, pause, seek, and skip controls. If a guest is slow, **Start without waiting** starts the host and ready guests.
-5. Open **Adjust earbud timing** on each phone. Start the click track on the host. Compare one earbud from each phone and adjust one phone's timing until the clicks align.
-6. End the session from the host's **Together** screen. Guests can leave independently. **Settings** controls whether SoundSync keeps transferred songs.
+1. Connect the phones to the same network and pair each phone with its own earbuds.
+2. On the first phone, select **Together → Host session**. On the other phone, select **Join session** and scan the QR or use **Enter code**.
+3. On the guest, open **Host library** to search the host’s library. Browsing exchanges metadata only. Tap a song and choose **Play now**, **Play next**, or **Add to queue**. A new playback start waits for every currently connected phone to verify the file. The host can cancel a pending start.
+4. Playback controls and queue editing are separate host switches. Both start enabled and the host’s choices are saved. Guests can touch and hold the drag handle to reorder a visible queue row. The row menu also offers move actions.
+5. Check the queue for local file status and **Settings → Downloaded audio** for bytes and file count. Auto-delete keeps the current track, the previous playable track, and the prefetch window. Turning it off retains staged and downloaded files after the session.
+6. Use **Together → Diagnostics** to review transfers and playback and export a text log. Use **Adjust earbud timing** and the click track for Bluetooth calibration.
 
-Guest transport controls are off by default. The host can enable them in **Together**. Android 17 requires **Nearby devices** for direct LAN access. On routers with client isolation, try a shared phone hotspot. If Android kills the SoundSync process, reopen the app and start or join a fresh session. The local queue is restored paused.
-
-See [Protocol](docs/PROTOCOL.md) and [Two-phone test checklist](docs/TESTING.md).
+A session returns to solo mode after Android restarts the app process. The local queue is restored paused. [Protocol](docs/PROTOCOL.md) · [Device checks and 30-minute test](docs/TESTING.md)

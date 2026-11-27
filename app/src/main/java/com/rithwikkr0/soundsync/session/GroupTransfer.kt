@@ -64,6 +64,9 @@ internal class GroupTransfer(
     private val peerStatuses = mutableMapOf<String, MutableMap<String, TransferStatus>>()
     private var sourceJob: Job? = null
     private var sourceCleanup: Job? = null
+    private var endingCleanup: Job? = null
+
+    suspend fun awaitCleanup() { endingCleanup?.join() }
     private var guestQueue = emptyList<Song>()
     private var guestOffers = linkedMapOf<String, Offer>()
     private val downloaded = mutableMapOf<String, Pair<String, Song>>()
@@ -256,9 +259,8 @@ internal class GroupTransfer(
         downloadJob = scope.launch {
             while (true) {
                 val (invite, link) = guest() ?: break
-                val offer = window.firstNotNullOfOrNull { id ->
-                    guestOffers[id]?.takeUnless { id in downloaded || id in failed }
-                } ?: break
+                val wanted = window.firstOrNull { it !in downloaded && it !in failed } ?: break
+                val offer = guestOffers[wanted] ?: break
                 val id = offer.song.id
                 guestDownloadId = id
                 if (id != focus) log(TransferEvent(TransferEventKind.PREFETCH, offer.song.title))
@@ -366,7 +368,7 @@ internal class GroupTransfer(
         val names = titles.toMap()
         offerReset()
         val delete = autoDelete
-        if (delete) scope.launch {
+        endingCleanup = if (delete) scope.launch {
             oldSource?.join()
             oldDownload?.join()
             if (host() == null && guest() == null) {
@@ -375,7 +377,7 @@ internal class GroupTransfer(
                 }
                 removed.forEach { recordDeleted(it, names) }
             }
-        }
+        } else null
     }
 
     private fun offerReset() {
