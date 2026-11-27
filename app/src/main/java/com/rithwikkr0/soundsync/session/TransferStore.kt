@@ -133,7 +133,7 @@ internal class TransferStore(private val context: Context) {
             try {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(invite.address(), invite.port), 4_000)
-                    socket.soTimeout = 5_000
+                    socket.soTimeout = 15_000
                     val wire = Wire(socket)
                     wire.output.apply {
                         writeInt(ProtocolCodec.DATA)
@@ -193,6 +193,8 @@ internal class TransferStore(private val context: Context) {
     private fun open(song: Song) = resolver.openInputStream(song.uri.toUri())
         ?: throw IOException("The audio file is unavailable")
 
+    // Use currently free bytes so prefetch does not evict other app caches.
+    @android.annotation.SuppressLint("UsableSpace")
     private fun checkSpace(folder: File, size: Long) {
         if (size < 0 || folder.usableSpace - 16 * 1024 * 1024 < size) throw StorageLow()
     }

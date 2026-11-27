@@ -25,7 +25,10 @@
     <string name="sort_recent">Recently added</string>
     <string name="import_files">Import files</string>
     <string name="allow_audio">Allow music access</string>
-    <string name="selected_count">%1$d selected</string>
+    <plurals name="selected_count">
+        <item quantity="one">%1$d song selected</item>
+        <item quantity="other">%1$d songs selected</item>
+    </plurals>
     <string name="add_queue">Add to queue</string>
     <string name="play_now">Play now</string>
     <string name="library_empty">Your library is empty</string>
@@ -58,7 +61,7 @@
     <string name="local_volume">Local volume</string>
     <string name="playback_error">Could not play this file. Check that it is still available on this phone.</string>
     <string name="library_error">Could not read the local music library.</string>
-    <string name="import_error">Could not import %1$d selected file(s).</string>
+    <string name="import_error">Some files could not be imported (%1$d).</string>
     <string name="service_unavailable">The playback service is still connecting.</string>
     <string name="host_heading">Start listening together</string>
     <string name="host_copy">Show an invite to people on this Wi-Fi network or hotspot.</string>
@@ -146,7 +149,7 @@
     <string name="buffering">Buffering</string>
     <string name="buffer_ready">Buffer ready or playback paused</string>
     <string name="no_corrections">No corrections recorded.</string>
-    <string name="correction_speed">Playback speed adjustment %1$+d basis points</string>
+    <string name="correction_speed">Playback speed adjustment in basis points (%1$+d)</string>
     <string name="correction_seek">Corrective seek %1$+d ms</string>
     <string name="reconnect_timed_out">Could not reconnect to the host. Check Wi-Fi or ask for a new invite.</string>
     <string name="session_process_ended">Your previous session ended when Android restarted SoundSync. Start or join a new session here.</string>
@@ -160,7 +163,10 @@
     <string name="nickname_copy">Other phones see this name in a session.</string>
     <string name="save_nickname">Save name</string>
     <string name="guest_limit">Guest limit</string>
-    <string name="guest_limit_count">%1$d guests</string>
+    <plurals name="guest_limit_count">
+        <item quantity="one">%1$d guest</item>
+        <item quantity="other">%1$d guests</item>
+    </plurals>
     <string name="auto_delete">Delete transferred songs automatically</string>
     <string name="cache_heading">Downloaded audio</string>
     <string name="cache_amount">%1$s stored on this phone</string>

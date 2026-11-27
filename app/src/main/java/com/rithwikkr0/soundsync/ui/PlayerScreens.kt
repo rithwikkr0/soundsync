@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,7 +136,7 @@ fun LibraryScreen(vm: SoundViewModel, mediaAllowed: Boolean, ask: () -> Unit, im
         if (selected.isNotEmpty()) item {
             Card {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    Text(stringResource(R.string.selected_count, selected.size), style = MaterialTheme.typography.labelLarge)
+                    Text(pluralStringResource(R.plurals.selected_count, selected.size, selected.size), style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button({ submit(false) }) { Text(stringResource(R.string.add_queue)) }
                         OutlinedButton({ submit(true) }) { Text(stringResource(R.string.play_now)) }

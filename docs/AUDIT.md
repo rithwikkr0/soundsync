@@ -18,3 +18,17 @@ The first phase covers the solo player. Subsequent phases add pairing, transfer,
 - A queue can contain slow or stale document-provider URIs. File verification and transfer readiness must precede coordinated playback.
 - Android 17 requires Nearby devices authorization for direct LAN sockets when targeting API 37.
 
+## Phase history
+
+| Phase | Commit | What changed and how it was checked |
+|---|---|---|
+| 0. Audit | `2274161` | Audited the 13-file snapshot in `04739fb`. The legacy clock harness passed five checks. Gradle assembled the legacy source after moving it to a writable local checkout. |
+| 1. Solo player | `f7a0ca4` | Rebuilt the app module with Compose, Media3, library, queue, theme, launcher resources, and the Gradle wrapper. The APK assembled, installed, and reached onboarding. The first lint run flagged a splash attribute that required API 27. |
+| 2. Pairing | `03fdab9` | Added the LAN server, invite code, QR scanner, manual and deep-link routes, and devices screen. Fixed the API 26 splash issue. Assembly and three protocol tests passed. |
+| 3. Transfer | `5e34f21` | Added independent file sockets, SHA-256 verification, storage checks, prefetch, and shared queue ordering. Assembly and eight protocol, transfer, and queue tests passed. |
+| 4. Synchronization | `2db589b` | Added monotonic clock estimation, transport scheduling, drift correction, diagnostics, and the calibration track. Assembly and 11 tests passed, including the host and guest fake-clock loopback. |
+| 5. Lifecycle | `db74816` | Added reconnect, foreground session behavior, locks, audio focus, queue recovery, and settings. Assembly, lint, and tests passed. The emulator indexed and displayed two local tracks. |
+| 6. Delivery | See Git history | Hardened transfer retries, added a real localhost socket test, updated the Gradle toolchain for SDK 37.2, and prepared the signed debug APK and device checklist. |
+
+The v0.3 APK and physical phones were unavailable. The [test checklist](TESTING.md) covers the remaining hardware checks.
+

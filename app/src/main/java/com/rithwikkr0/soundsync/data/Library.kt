@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -58,7 +59,7 @@ class Library(private val context: Context) {
         val valid = uris.mapNotNull { uri -> runCatching { readDocument(uri) }.getOrNull() }
         val rows = JSONArray()
         (valid + songs(false)).distinctBy { it.uri }.forEach { rows.put(it.json()) }
-        imports.edit().putString("songs", rows.toString()).apply()
+        imports.edit { putString("songs", rows.toString()) }
         return uris.size - valid.size
     }
 
@@ -66,7 +67,7 @@ class Library(private val context: Context) {
         val audio = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val cols = arrayOf("_id", "title", "artist", "album", "duration", "album_id",
             "date_added", "_size", "date_modified")
-        return resolver.query(audio, cols, "is_music != 0", null, null)?.use { cursor ->
+        return resolver.query(audio, cols, null, null, null)?.use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val album = cursor.getLong(5)

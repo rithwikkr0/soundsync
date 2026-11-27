@@ -297,8 +297,8 @@ class PlaybackService : MediaSessionService() {
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_sound),
                 getString(if (role == Role.HOST) R.string.end_session else R.string.leave_session), end).build())
             .build()
-        ServiceCompat.startForeground(this, DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
+        ServiceCompat.startForeground(this, DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification, type)
         foreground = true
     }
 
@@ -773,13 +773,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun refreshTiming() {
+        val headsetTypes = if (Build.VERSION.SDK_INT >= 31) setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        ) else setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
         val allowed = Build.VERSION.SDK_INT < 31 ||
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        val output = if (allowed) audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                (Build.VERSION.SDK_INT >= 31 && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
-        } else null
+        val output = if (allowed) audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .firstOrNull { it.type in headsetTypes } else null
         val raw = output?.let { device ->
             val address = if (Build.VERSION.SDK_INT >= 28) device.address else ""
             address.ifEmpty { device.productName.toString() }
@@ -792,9 +792,11 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    fun nudge(amount: Int) {
+    fun nudge(amount: Int) = setTiming(group.status.value.timingMs + amount)
+
+    fun setTiming(advance: Int) {
         val device = timingDevice
-        val value = (group.status.value.timingMs + amount).coerceIn(-500, 500)
+        val value = advance.coerceIn(-500, 500)
         group.timing(value)
         scope.launch { settings.setTiming(device, value) }
     }

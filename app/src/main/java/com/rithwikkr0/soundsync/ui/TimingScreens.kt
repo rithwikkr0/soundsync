@@ -27,15 +27,15 @@ import com.rithwikkr0.soundsync.session.Role
 @Composable
 fun CalibrationScreen(vm: SoundViewModel, group: GroupState, back: () -> Unit) {
     val context = LocalContext.current
-    val permission = Manifest.permission.BLUETOOTH_CONNECT
-    var allowed by remember { mutableStateOf(Build.VERSION.SDK_INT < 31 || context.allowed(permission)) }
+    val permission = if (Build.VERSION.SDK_INT >= 31) Manifest.permission.BLUETOOTH_CONNECT else null
+    var allowed by remember { mutableStateOf(permission == null || context.allowed(permission)) }
     var asked by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         allowed = it
         vm.playback { refreshTiming() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        allowed = Build.VERSION.SDK_INT < 31 || context.allowed(permission)
+        allowed = permission == null || context.allowed(permission)
         vm.playback { refreshTiming() }
     }
     TimingPage(R.string.adjust_timing, back) {
@@ -45,9 +45,9 @@ fun CalibrationScreen(vm: SoundViewModel, group: GroupState, back: () -> Unit) {
                 Text(stringResource(if (group.calibrating) R.string.calibration_stop else R.string.calibration_start))
             }
         } else if (!group.calibrating) Text(stringResource(R.string.calibration_wait))
-        TimingControls(group.timingMs) { vm.playback { nudge(it) } }
+        TimingControls(group.timingMs, set = { value -> vm.playback { setTiming(value) } }) { vm.playback { nudge(it) } }
         Text(stringResource(R.string.advance_earlier), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (Build.VERSION.SDK_INT >= 31 && !allowed) {
+        if (permission != null && !allowed) {
             PermissionCard(R.string.bluetooth_permission, R.string.bluetooth_permission_copy, false,
                 asked && !context.rationale(permission)) {
                 if (asked && !context.rationale(permission)) context.openSettings()
@@ -61,10 +61,10 @@ fun CalibrationScreen(vm: SoundViewModel, group: GroupState, back: () -> Unit) {
 }
 
 @Composable
-fun TimingControls(value: Int, quick: Boolean = false, adjust: (Int) -> Unit) {
+fun TimingControls(value: Int, quick: Boolean = false, set: ((Int) -> Unit)? = null, adjust: (Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(stringResource(R.string.advance_value, value), style = MaterialTheme.typography.titleMedium)
-        if (!quick) Slider(value.toFloat(), { adjust(it.toInt() - value) },
+        if (!quick && set != null) Slider(value.toFloat(), { set(it.toInt()) },
             valueRange = -500f..500f, modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (!quick) NudgeButton(-10, R.string.nudge_minus_ten, adjust)

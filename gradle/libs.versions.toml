@@ -1,5 +1,5 @@
 [versions]
-agp = "9.3.2"
+agp = "9.5.3"
 kotlin = "2.3.21"
 activity = "1.10.1"
 compose = "2025.05.01"

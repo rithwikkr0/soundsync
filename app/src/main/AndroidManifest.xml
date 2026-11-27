@@ -18,7 +18,7 @@
 
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.SoundSync.Starting" android:allowBackup="false"
-        android:dataExtractionRules="@xml/data_extraction_rules">
+        android:dataExtractionRules="@xml/data_extraction_rules" android:fullBackupContent="@xml/full_backup_rules">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -97,9 +97,10 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     var askedNetwork by rememberSaveable { mutableStateOf(false) }
     var pendingNetwork by rememberSaveable { mutableStateOf<String?>(null) }
     val name = prefs.nickname.ifBlank { android.os.Build.MODEL.take(40).ifBlank { context.getString(R.string.default_nickname) } }
-    val localPermission = Manifest.permission.ACCESS_LOCAL_NETWORK
+    val localPermission = if (Build.VERSION.SDK_INT >= 37) Manifest.permission.ACCESS_LOCAL_NETWORK else null
+    val notifyPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
     var audioAllowed by remember { mutableStateOf(context.allowed(audioPermission)) }
-    var notifications by remember { mutableStateOf(Build.VERSION.SDK_INT < 33 || context.allowed(Manifest.permission.POST_NOTIFICATIONS)) }
+    var notifications by remember { mutableStateOf(notifyPermission == null || context.allowed(notifyPermission)) }
     var audioRequested by rememberSaveable { mutableStateOf(false) }
     var notificationsRequested by rememberSaveable { mutableStateOf(false) }
     val askAudio = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -121,7 +122,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         audioAllowed = context.allowed(audioPermission)
-        notifications = Build.VERSION.SDK_INT < 33 || context.allowed(Manifest.permission.POST_NOTIFICATIONS)
+        notifications = notifyPermission == null || context.allowed(notifyPermission)
         vm.refresh(audioAllowed)
     }
     LaunchedEffect(vm, context) {
@@ -135,13 +136,13 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                 Hero(R.string.app_name, R.string.welcome_copy, Icons.Rounded.Groups)
                 PermissionCard(R.string.audio_permission, R.string.audio_permission_description, audioAllowed,
                     audioRequested && !context.rationale(audioPermission)) { requestAudio() }
-                if (Build.VERSION.SDK_INT >= 33) {
+                if (notifyPermission != null) {
                     PermissionCard(R.string.notification_permission, R.string.notification_permission_description,
-                        notifications, notificationsRequested && !context.rationale(Manifest.permission.POST_NOTIFICATIONS)) {
-                        if (notificationsRequested && !context.rationale(Manifest.permission.POST_NOTIFICATIONS)) context.openSettings()
+                        notifications, notificationsRequested && !context.rationale(notifyPermission)) {
+                        if (notificationsRequested && !context.rationale(notifyPermission)) context.openSettings()
                         else {
                             notificationsRequested = true
-                            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            askNotifications.launch(notifyPermission)
                         }
                     }
                 }
@@ -193,7 +194,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
         else if (!it) vm.message(R.string.local_network_denied)
     }
     fun withNetwork(action: String) {
-        if (Build.VERSION.SDK_INT < 37 || context.allowed(localPermission)) runNetwork(action)
+        if (localPermission == null || context.allowed(localPermission)) runNetwork(action)
         else if (askedNetwork && !context.rationale(localPermission)) context.openSettings()
         else {
             askedNetwork = true
@@ -203,7 +204,7 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     }
     fun join(invite: Invite) {
         if (invite.credential.length == 6) {
-            if (Build.VERSION.SDK_INT < 37 || context.allowed(localPermission)) {
+            if (localPermission == null || context.allowed(localPermission)) {
                 showTogether()
                 vm.playback { joinGroup(invite, name, prefs.autoDelete) }
             } else {
@@ -298,11 +299,11 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                     composable("manual") { ManualJoin(pasted, { nav.popBackStack() }, ::join) }
                     composable(Destination.Settings.name) {
                         SettingsScreen(vm, prefs, group.role, audioAllowed, audioRequested && !context.rationale(audioPermission),
-                            { requestAudio() }, notifications, notificationsRequested && !context.rationale(Manifest.permission.POST_NOTIFICATIONS)) {
-                            if (notificationsRequested && !context.rationale(Manifest.permission.POST_NOTIFICATIONS)) context.openSettings()
+                            { requestAudio() }, notifications, notificationsRequested && !(notifyPermission?.let(context::rationale) ?: true)) {
+                            if (notificationsRequested && !(notifyPermission?.let(context::rationale) ?: true)) context.openSettings()
                             else {
                                 notificationsRequested = true
-                                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                notifyPermission?.let(askNotifications::launch)
                             }
                         }
                     }

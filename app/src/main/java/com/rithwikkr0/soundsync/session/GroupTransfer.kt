@@ -197,7 +197,7 @@ internal class GroupTransfer(
                 try {
                     var lastPercent = -10
                     sendStatus(offer, 0, "progress")
-                    val song = storage.find(offer) ?: storage.download(invite, link, offer) { percent ->
+                    val song = storage.find(offer) ?: downloadWithRetry(invite, link, offer) { percent ->
                         if (percent >= lastPercent + 5) {
                             lastPercent = percent
                             scope.launch { if (guest()?.second === link) sendStatus(offer, percent, "progress") }
@@ -210,11 +210,26 @@ internal class GroupTransfer(
                     throw cancel
                 } catch (error: Exception) {
                     if (error is IOException && error !is StorageLow && !link.live) break
+                    if (error !is StorageLow) android.util.Log.w("SoundSyncTransfer", "Could not verify received audio", error)
                     failed.add(id)
                     sendStatus(offer, null, if (error is StorageLow) "storage" else "failed")
                 } finally { if (guestDownloadId == id) guestDownloadId = null }
             }
         }
+    }
+
+    private suspend fun downloadWithRetry(
+        invite: Invite, link: ControlLink, offer: Offer, progress: (Int) -> Unit,
+    ): Song {
+        repeat(2) { attempt ->
+            try {
+                return storage.download(invite, link, offer, progress)
+            } catch (error: IOException) {
+                if (error is StorageLow || !link.live) throw error
+                delay(300L * (attempt + 1))
+            }
+        }
+        return storage.download(invite, link, offer, progress)
     }
 
     private fun sendStatus(offer: Offer, percent: Int?, mode: String) {

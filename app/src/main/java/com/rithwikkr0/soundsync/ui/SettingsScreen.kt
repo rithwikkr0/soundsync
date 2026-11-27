@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,11 +53,11 @@ internal fun SettingsScreen(
             enabled = nickname.trim() != prefs.nickname) { Text(stringResource(R.string.save_nickname)) }
         Box {
             OutlinedButton({ capacity = true }) {
-                Text(stringResource(R.string.guest_limit) + "  ·  " + stringResource(R.string.guest_limit_count, prefs.maxGuests))
+                Text(stringResource(R.string.guest_limit) + "  ·  " + pluralStringResource(R.plurals.guest_limit_count, prefs.maxGuests, prefs.maxGuests))
             }
             DropdownMenu(capacity, { capacity = false }) {
                 (1..4).forEach { count ->
-                    DropdownMenuItem(text = { Text(stringResource(R.string.guest_limit_count, count)) }, onClick = {
+                    DropdownMenuItem(text = { Text(pluralStringResource(R.plurals.guest_limit_count, count, count)) }, onClick = {
                         vm.saveSettings { it.copy(maxGuests = count) }
                         capacity = false
                     })

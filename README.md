@@ -1,33 +1,34 @@
-# SoundSync for Android
+# SoundSync
 
-This first development build contains the local library, a solo playback service and a separately tested group clock calculation. Group hosting, invites, transfers and synchronized audio are pending.
+SoundSync plays local music on up to five nearby Android phones. Each person listens through their own earbuds. One phone hosts the queue and the others join over the same Wi-Fi or hotspot. The app needs no account or internet access during playback.
 
-## Build and install
+## Install and build
 
-Open this directory in Android Studio with JDK 21 and Android SDK 36 installed. The first build requires access to Google Maven, Maven Central and Gradle's distribution server. From PowerShell run:
+Install [SoundSync-debug.apk](dist/SoundSync-debug.apk) on two Android 8.0 or newer phones. In a development environment, enable USB debugging and run the install command for each connected device.
+
+```powershell
+adb -s SERIAL install -r dist/SoundSync-debug.apk
+```
+
+Build with JDK 17 or 21, Android SDK Platform 37.2, Android SDK Build Tools 37.0.0, and the included Gradle wrapper. The first build downloads dependencies from the configured Gradle and Maven repositories.
 
 ```powershell
 .\gradlew.bat assembleDebug lintDebug testDebugUnitTest
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+New-Item -ItemType Directory -Force dist | Out-Null
+Copy-Item app/build/outputs/apk/debug/app-debug.apk dist/SoundSync-debug.apk -Force
 ```
 
-## Solo listening check
+On macOS or Linux use `./gradlew` with the same Gradle task names. Debug builds use Android's local debug keystore at `~/.android/debug.keystore`. Preserve that keystore to install an update over an existing build signed by the same key.
 
-1. Import two MP3s using **Import songs**. Confirm titles and durations. Search for part of a title and restart the app to check persistence.
-2. **Play** on a library row starts a new solo queue with that track. **Queue** appends a track. Open **Queue** to jump to a title or remove an entry. **Library** returns to search.
-3. Drag the slider to seek. Check **Prev**, **Next**, **Play**, **Pause** and **Shuffle** with both tracks queued.
-4. Pair earbuds in Android settings. Lock the phone with a track playing and test Android's media controls. Disconnect the earbuds and check that audio pauses.
-5. Move or delete an imported file. Try playing it, then use **Import songs** to select the file at its new location.
+## Host and join
 
-The queue is temporary. Titles and persisted URI grants survive application restarts when supported by the document provider.
+1. Connect both phones to the same Wi-Fi or use one phone's hotspot. Pair each phone with its own earbuds.
+2. On the host, open **Library**. Select songs from the library or use **Import files**, then tap **Add to queue**.
+3. Open **Together → Host session**. On the second phone, open **Together → Join session** and scan the QR. **Enter code** accepts the displayed host address with port and six-digit code.
+4. Wait for the guest's transfer to finish, then tap a track in **Queue**. The **Now playing** screen has the play, pause, seek, and skip controls. If a guest is slow, **Start without waiting** starts the host and ready guests.
+5. Open **Adjust earbud timing** on each phone. Start the click track on the host. Compare one earbud from each phone and adjust one phone's timing until the clicks align.
+6. End the session from the host's **Together** screen. Guests can leave independently. **Settings** controls whether SoundSync keeps transferred songs.
 
-## Clock check
+Guest transport controls are off by default. The host can enable them in **Together**. Android 17 requires **Nearby devices** for direct LAN access. On routers with client isolation, try a shared phone hotspot. If Android kills the SoundSync process, reopen the app and start or join a fresh session. The local queue is restored paused.
 
-Run with a JDK from the project root:
-
-```powershell
-javac -d "$env:TEMP" app/src/main/java/com/rithwikkr0/soundsync/sync/SessionClock.java checks/ClockCheck.java
-java -cp "$env:TEMP" ClockCheck
-```
-
-Each guest can estimate host time from up to twelve four-timestamp exchanges. The median offset among the three lowest-delay samples limits the effect of a delayed packet. The check exercises asymmetric delay, late joining, future start times, pause and track end. This code is independent of the solo player. Physical audio synchronization and Bluetooth delay remain unmeasured.
+See [Protocol](docs/PROTOCOL.md) and [Two-phone test checklist](docs/TESTING.md).
