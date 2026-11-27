@@ -13,6 +13,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -71,7 +73,9 @@ fun LibraryScreen(vm: SoundViewModel, mediaAllowed: Boolean, ask: () -> Unit, im
     val loading by vm.loadingLibrary.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(LibrarySort.TITLE.name) }
-    var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var selected by rememberSaveable(stateSaver = androidx.compose.runtime.saveable.listSaver(
+        save = { it }, restore = { it.toList() }
+    )) { mutableStateOf<List<String>>(emptyList()) }
     var sorting by remember { mutableStateOf(false) }
     val songs = remember(catalog, query, sort) {
         val filtered = catalog.filter { song ->
@@ -88,10 +92,10 @@ fun LibraryScreen(vm: SoundViewModel, mediaAllowed: Boolean, ask: () -> Unit, im
             song.id in selected && songs.none { it.id == song.id }
         }
         vm.playback { add(selection, play) }
-        selected = arrayListOf()
+        selected = emptyList()
     }
     fun select(song: Song) {
-        selected = ArrayList(if (song.id in selected) selected - song.id else selected + song.id)
+        selected = if (song.id in selected) selected - song.id else selected + song.id
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -104,7 +108,7 @@ fun LibraryScreen(vm: SoundViewModel, mediaAllowed: Boolean, ask: () -> Unit, im
                     label = { Text(stringResource(R.string.search_music)) }, singleLine = true,
                     leadingIcon = { Icon(Icons.Rounded.Search, null) })
                 Box {
-                    IconButton({ sorting = true }) { Icon(Icons.Rounded.Sort, stringResource(R.string.sort)) }
+                    IconButton({ sorting = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, stringResource(R.string.sort)) }
                     DropdownMenu(sorting, { sorting = false }) {
                         LibrarySort.entries.forEach { option ->
                             DropdownMenuItem(text = { Text(stringResource(option.label)) }, onClick = {
@@ -305,7 +309,7 @@ fun NowPlaying(vm: SoundViewModel, state: PlaybackState, back: () -> Unit, extra
             }
         }
         Row(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.VolumeUp, stringResource(R.string.local_volume))
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, stringResource(R.string.local_volume))
             Slider(state.volume, { volume -> vm.playback { volume(volume) } }, Modifier.weight(1f).padding(horizontal = 12.dp))
         }
         extra()

@@ -14,6 +14,8 @@ import androidx.media3.session.MediaSessionService
 import com.rithwikkr0.soundsync.MainActivity
 import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.Song
+import com.rithwikkr0.soundsync.session.GroupSession
+import com.rithwikkr0.soundsync.session.Invite
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +42,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var session: MediaSession
     private lateinit var player: ExoPlayer
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val group = GroupSession(scope, { messages.tryEmit(it) }, {})
+    val groupState = group.status
     private val playback = MutableStateFlow(PlaybackState())
     val state = playback.asStateFlow()
     val messages = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 8)
@@ -94,6 +98,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
+        group.close()
         scope.cancel()
         session.release()
         player.release()
@@ -195,6 +200,13 @@ class PlaybackService : MediaSessionService() {
 
     fun seek(position: Long) { player.seekTo(position.coerceIn(0, state.value.duration)) }
     fun volume(value: Float) { player.volume = value.coerceIn(0f, 1f) }
+
+    fun hostGroup(name: String, capacity: Int) = group.host(name, capacity)
+    fun joinGroup(invite: Invite, name: String) = group.join(invite, name)
+    fun endGroup() = group.end()
+    fun renewInvite() = group.renew()
+    fun sessionAddress(ip: String) = group.selectAddress(ip)
+    fun guestControls(allowed: Boolean) = group.allowGuestControls(allowed)
 
     companion object {
         const val ACTION_LOCAL = "com.rithwikkr0.soundsync.BIND_LOCAL"

@@ -16,6 +16,7 @@ import com.rithwikkr0.soundsync.data.SettingsStore
 import com.rithwikkr0.soundsync.data.Song
 import com.rithwikkr0.soundsync.playback.PlaybackService
 import com.rithwikkr0.soundsync.playback.PlaybackState
+import com.rithwikkr0.soundsync.session.GroupState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,6 +45,10 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
     val settings = store.settings.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val player = service.flatMapLatest { it?.state ?: flowOf(PlaybackState()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, PlaybackState())
+    val group = service.flatMapLatest { it?.groupState ?: flowOf(GroupState()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, GroupState())
+    private val invite = MutableStateFlow<String?>(null)
+    val incomingInvite = invite.asStateFlow()
     val messages = MutableSharedFlow<Pair<Int, List<Any>>>(extraBufferCapacity = 12)
 
     private val connection = object : ServiceConnection {
@@ -61,6 +66,9 @@ class SoundViewModel(private val app: Application) : AndroidViewModel(app) {
             service.flatMapLatest { it?.messages ?: emptyFlow() }.collect { message(it) }
         }
     }
+
+    fun openInvite(raw: String) { invite.value = raw }
+    fun consumeInvite() { invite.value = null }
 
     fun message(id: Int, vararg arguments: Any) {
         messages.tryEmit(id to arguments.toList())

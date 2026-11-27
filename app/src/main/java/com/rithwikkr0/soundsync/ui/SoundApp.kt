@@ -43,6 +43,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.rithwikkr0.soundsync.R
 import com.rithwikkr0.soundsync.data.Settings
+import com.rithwikkr0.soundsync.session.Invite
+import com.rithwikkr0.soundsync.session.Role
 
 private enum class Destination(val title: Int) {
     Library(R.string.library), Queue(R.string.queue), Together(R.string.together), Settings(R.string.settings)
@@ -88,6 +90,13 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val player by vm.player.collectAsStateWithLifecycle()
+    val group by vm.group.collectAsStateWithLifecycle()
+    val external by vm.incomingInvite.collectAsStateWithLifecycle()
+    var pasted by rememberSaveable { mutableStateOf("") }
+    var askedNetwork by rememberSaveable { mutableStateOf(false) }
+    var pendingNetwork by rememberSaveable { mutableStateOf<String?>(null) }
+    val name = prefs.nickname.ifBlank { android.os.Build.MODEL.take(40).ifBlank { context.getString(R.string.default_nickname) } }
+    val localPermission = Manifest.permission.ACCESS_LOCAL_NETWORK
     var audioAllowed by remember { mutableStateOf(context.allowed(audioPermission)) }
     var notifications by remember { mutableStateOf(Build.VERSION.SDK_INT < 33 || context.allowed(Manifest.permission.POST_NOTIFICATIONS)) }
     var audioRequested by rememberSaveable { mutableStateOf(false) }
@@ -151,6 +160,67 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
         if (current != route) nav.navigate(route) { launchSingleTop = true }
     }
 
+    fun showTogether() {
+        nav.navigate(Destination.Together.name) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+        }
+    }
+    fun runNetwork(action: String) {
+        when (action) {
+            "host" -> vm.playback { hostGroup(name, prefs.maxGuests) }
+            "scan" -> navigate("scan")
+            else -> {
+                val parsed = runCatching {
+                    if (action.startsWith("manual:")) {
+                        val body = action.removePrefix("manual:")
+                        Invite.manual(body.substringBeforeLast(':'), body.substringAfterLast(':'))
+                    } else Invite.parse(action)
+                }.getOrNull()
+                if (parsed == null) vm.message(R.string.invite_invalid)
+                else {
+                    showTogether()
+                    vm.playback { joinGroup(parsed, name) }
+                }
+            }
+        }
+    }
+    val askNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        val action = pendingNetwork
+        pendingNetwork = null
+        if (it && action != null) runNetwork(action)
+        else if (!it) vm.message(R.string.local_network_denied)
+    }
+    fun withNetwork(action: String) {
+        if (Build.VERSION.SDK_INT < 37 || context.allowed(localPermission)) runNetwork(action)
+        else if (askedNetwork && !context.rationale(localPermission)) context.openSettings()
+        else {
+            askedNetwork = true
+            pendingNetwork = action
+            askNetwork.launch(localPermission)
+        }
+    }
+    fun join(invite: Invite) {
+        if (invite.credential.length == 6) {
+            if (Build.VERSION.SDK_INT < 37 || context.allowed(localPermission)) {
+                showTogether()
+                vm.playback { joinGroup(invite, name) }
+            } else {
+                withNetwork("manual:${invite.host}:${invite.port}:${invite.credential}")
+            }
+        } else withNetwork(invite.uri)
+    }
+
+    LaunchedEffect(external) {
+        val raw = external ?: return@LaunchedEffect
+        vm.consumeInvite()
+        if (group.role != Role.SOLO) vm.message(R.string.leave_first)
+        else {
+            pasted = raw
+            navigate("manual")
+        }
+    }
+
     BoxWithConstraints {
         val rail = maxWidth > 620.dp && maxHeight < 520.dp
         Scaffold(
@@ -195,10 +265,16 @@ private fun MainContent(vm: SoundViewModel, prefs: Settings) {
                     }
                     composable(Destination.Queue.name) { QueueScreen(vm, player) }
                     composable(Destination.Together.name) {
-                        Column(Modifier.padding(20.dp)) {
-                            Hero(R.string.together, R.string.together_copy, Icons.Rounded.Groups)
-                        }
+                        TogetherScreen(vm, group, { withNetwork("host") }, { withNetwork("scan") }, {
+                            pasted = ""
+                            navigate("manual")
+                        })
                     }
+                    composable("scan") { ScannerScreen({ nav.popBackStack() }, {
+                        pasted = ""
+                        navigate("manual")
+                    }, ::join) }
+                    composable("manual") { ManualJoin(pasted, { nav.popBackStack() }, ::join) }
                     composable(Destination.Settings.name) {
                         SettingsScreen(vm, prefs, audioAllowed) { requestAudio() }
                     }
